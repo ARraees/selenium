@@ -1,0 +1,687 @@
+# Regression tests for the selenium package.
+# Run from the repository root:
+#
+#     lucy tests/test_selenium.lucy
+#
+# The suite launches tests/mock_driver.lucy, a pure-Lucy W3C WebDriver mock,
+# so no browser or chromedriver binary is required.
+
+import selenium
+from selenium import By, Keys, WebDriver, WebElement, Alert, Service, WebDriverWait, EC
+from selenium import ChromeOptions, FirefoxOptions, EdgeOptions, Options
+
+let MOCK_PORT = 9600
+let MOCK_URL = "http://127.0.0.1:" + str(MOCK_PORT)
+let PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+func check(condition, message) {
+    if !condition {
+        throw "AssertionError: " + message
+    }
+}
+
+func check_equal(actual, expected, message) {
+    if actual != expected {
+        throw "AssertionError: " + message + " (expected " + str(expected) + ", got " + str(actual) + ")"
+    }
+}
+
+func check_contains(text_value, needle, message) {
+    if !str(text_value).contains(needle) {
+        throw "AssertionError: " + message + " (expected to contain '" + str(needle) + "', got " + str(text_value) + ")"
+    }
+}
+
+func _find_lucy() {
+    let from_env = system.env("LUCY_BIN")
+    if from_env != nil and str(from_env) != "" and fs.exists(str(from_env)) {
+        return str(from_env)
+    }
+    let found = system.which("lucy")
+    if found != nil and str(found) != "" {
+        return str(found)
+    }
+    let found_exe = system.which("lucy.exe")
+    if found_exe != nil and str(found_exe) != "" {
+        return str(found_exe)
+    }
+    if system.is_windows() {
+        let program_files = str(system.env("ProgramFiles") ?? "C:\\Program Files")
+        let local_app_data = str(system.env("LOCALAPPDATA") ?? "")
+        let candidates = [
+            program_files + "\\Lucy\\lucy.exe",
+            local_app_data + "\\Programs\\Lucy\\lucy.exe"
+        ]
+        for candidate in candidates {
+            if fs.exists(candidate) {
+                return candidate
+            }
+        }
+    }
+    return "lucy"
+}
+
+func _launch_mock() {
+    let lucy_bin = _find_lucy()
+    let script_path = "tests/mock_driver.lucy"
+    if system.is_windows() {
+        let script = "(Start-Process -FilePath '" + str(lucy_bin).replace("'", "''") + "' -ArgumentList @('" + script_path + "','" + str(MOCK_PORT) + "') -WindowStyle Hidden -PassThru).Id"
+        let result = system.exec(["powershell", "-NoProfile", "-Command", script], {"timeout_ms": 20000})
+        check(result.get("success"), "mock driver launch failed: " + str(result.get("stderr")))
+        return int(str(result.get("stdout") ?? "").strip())
+    }
+    let command_line = system.shell_escape(str(lucy_bin)) + " " + system.shell_escape(script_path) + " " + str(MOCK_PORT) + " > /dev/null 2>&1"
+    return system.spawn(command_line)
+}
+
+func _terminate_mock(pid) {
+    if pid == nil or pid == 0 {
+        return
+    }
+    if system.is_windows() {
+        system.exec(["taskkill", "/PID", str(pid), "/T", "/F"], {"timeout_ms": 10000})
+    } else {
+        try {
+            system.kill(9, pid)
+        } catch Exception as error {
+            # Already exited.
+        }
+    }
+}
+
+func _wait_for_mock() {
+    var attempts = 0
+    while attempts < 100 {
+        try {
+            let response = http.get(MOCK_URL + "/status")
+            if response.ok {
+                return true
+            }
+        } catch Exception as error {
+            # Not listening yet.
+        }
+        sleep(100)
+        attempts += 1
+    }
+    throw "RuntimeError: mock driver did not start on " + MOCK_URL
+}
+
+func _sorted_texts(elements) {
+    let values = elements.map(lambda element => element.text())
+    return values.sort()
+}
+
+# --- Tests ---------------------------------------------------------------
+func test_constants() {
+    check_equal(By.ID, "id", "By.ID")
+    check_equal(By.XPATH, "xpath", "By.XPATH")
+    check_equal(By.LINK_TEXT, "link text", "By.LINK_TEXT")
+    check_equal(By.PARTIAL_LINK_TEXT, "partial link text", "By.PARTIAL_LINK_TEXT")
+    check_equal(By.NAME, "name", "By.NAME")
+    check_equal(By.TAG_NAME, "tag name", "By.TAG_NAME")
+    check_equal(By.CLASS_NAME, "class name", "By.CLASS_NAME")
+    check_equal(By.CSS_SELECTOR, "css selector", "By.CSS_SELECTOR")
+
+    check_equal(Keys.ENTER, "\uE007", "Keys.ENTER value")
+    check_equal(Keys.TAB, "\uE004", "Keys.TAB value")
+    check(Keys.LEFT == Keys.ARROW_LEFT, "Keys.LEFT alias")
+    check(Keys.DOWN == Keys.ARROW_DOWN, "Keys.DOWN alias")
+    check(Keys.CONTROL == Keys.LEFT_CONTROL, "Keys.CONTROL alias")
+    check(Keys.META == Keys.COMMAND, "Keys.META alias")
+    check_equal(Keys.F12, "\uE03C", "Keys.F12 value")
+    check_equal(Keys.ENTER.bytes().join(","), "238,128,135", "Keys.ENTER UTF-8 bytes")
+    check_equal(Keys.ENTER.length(), 1, "Keys.ENTER is one code point")
+}
+
+func test_options() {
+    let chrome = ChromeOptions.new()
+    chrome.headless().window_size(1280, 720).add_argument("--disable-gpu")
+    chrome.add_preference("download.default_directory", "/tmp/downloads")
+    chrome.add_extension("ZXh0")
+    chrome.add_experimental_option("excludeSwitches", ["enable-automation"])
+    chrome.set_binary("/opt/chrome/chrome")
+    chrome.set_capability("acceptInsecureCerts", true)
+    let caps = chrome.to_capabilities()
+    check_equal(caps["browserName"], "chrome", "chrome browserName")
+    check_equal(caps["acceptInsecureCerts"], true, "top-level capability")
+    let vendor = caps["goog:chromeOptions"]
+    check_equal(vendor["args"].length(), 3, "chrome args length")
+    check(vendor["args"].contains("--headless=new"), "chrome headless arg")
+    check(vendor["args"].contains("--window-size=1280,720"), "chrome window size arg")
+    check(vendor["args"].contains("--disable-gpu"), "chrome extra arg")
+    check_equal(vendor["prefs"]["download.default_directory"], "/tmp/downloads", "chrome prefs")
+    check_equal(vendor["extensions"][0], "ZXh0", "chrome extension")
+    check_equal(vendor["excludeSwitches"][0], "enable-automation", "chrome experimental option")
+    check_equal(vendor["binary"], "/opt/chrome/chrome", "chrome binary")
+
+    let edge = EdgeOptions.new()
+    edge.headless()
+    let edge_caps = edge.to_capabilities()
+    check_equal(edge_caps["browserName"], "msedge", "edge browserName")
+    check(edge_caps["ms:edgeOptions"]["args"].contains("--headless=new"), "edge headless arg")
+
+    let firefox = FirefoxOptions.new()
+    firefox.headless().window_size(1024, 768).add_preference("intl.accept_languages", "en-US")
+    let firefox_caps = firefox.to_capabilities()
+    check_equal(firefox_caps["browserName"], "firefox", "firefox browserName")
+    let moz = firefox_caps["moz:firefoxOptions"]
+    check(moz["args"].contains("-headless"), "firefox headless arg")
+    check(moz["args"].contains("--width=1024"), "firefox width arg")
+    check(moz["args"].contains("--height=768"), "firefox height arg")
+    check_equal(moz["prefs"]["intl.accept_languages"], "en-US", "firefox prefs")
+
+    let options = Options.new("chrome")
+    options.add_argument("--no-sandbox")
+    check_equal(options.to_capabilities()["goog:chromeOptions"]["args"][0], "--no-sandbox", "generic Options")
+
+    let empty = ChromeOptions.new().to_capabilities()
+    check(!empty.has("goog:chromeOptions"), "vendor options omitted when empty")
+
+    let no_arg = ChromeOptions.new().add_argument("--x")
+    check_equal(no_arg.to_capabilities()["goog:chromeOptions"]["args"].length(), 1, "add_argument returns self")
+}
+
+func test_service_errors() {
+    var raised = ""
+    try {
+        Service.chromedriver("this/driver/does/not/exist").executable()
+    } catch WebDriverException as error {
+        raised = str(error)
+    }
+    check_contains(raised, "not found", "missing driver path raises WebDriverException")
+
+    let service = Service.geckodriver("", 4444)
+    check_equal(service.url(), "http://127.0.0.1:4444", "geckodriver default url")
+    let args = service.arguments()
+    check_equal(args[0], "--port", "geckodriver --port flag")
+    check_equal(args[1], "4444", "geckodriver port value")
+    let chrome_service = Service.chromedriver("", 9515)
+    check_equal(chrome_service.arguments()[0], "--port=9515", "chromedriver --port= flag")
+}
+
+func test_session_and_navigation(driver) {
+    check(driver.session_id != "", "session id assigned")
+    check_equal(driver.capabilities["browserName"], "chrome", "requested capability forwarded")
+    check_equal(driver.title(), "Mock Home", "initial title")
+    check_equal(driver.current_url(), "about:blank", "initial url")
+
+    driver.get("https://example.test/login")
+    check_equal(driver.title(), "Login Page", "login title")
+    check_equal(driver.current_url(), "https://example.test/login", "login url")
+    check_contains(driver.page_source(), "Login Page", "page source has title")
+    check_contains(driver.page_source(), "username", "page source has username")
+
+    driver.get("https://example.test/dashboard")
+    check_equal(driver.title(), "Dashboard", "dashboard title")
+
+    driver.back()
+    check_equal(driver.title(), "Login Page", "back returns to login")
+    driver.forward()
+    check_equal(driver.title(), "Dashboard", "forward returns to dashboard")
+
+    driver.back()
+    driver.refresh()
+    check_equal(driver.title(), "Login Page", "refresh keeps page")
+    check_equal(driver.current_url(), "https://example.test/login", "refresh keeps url")
+}
+
+func test_finding_and_elements(driver) {
+    driver.get("https://example.test/login")
+
+    let by_id = driver.find_element(By.ID, "username")
+    check_equal(by_id.tag_name(), "input", "tag name of username")
+    check_equal(driver.find_element(By.NAME, "username").get_attribute("placeholder"), "Username", "find by name")
+    check_equal(driver.find_element(By.CSS_SELECTOR, "#password").get_attribute("type"), "password", "find by css id")
+    check_equal(driver.find_element(By.CSS_SELECTOR, "input#remember").get_attribute("type"), "checkbox", "find by css tag#id")
+    let notices = driver.find_elements(By.CSS_SELECTOR, ".notice")
+    check_equal(notices.length(), 2, "find by css class returns all notices")
+    let notice_ids = notices.map(lambda element => element.get_attribute("id"))
+    check(notice_ids.contains("message") and notice_ids.contains("hidden"), "css class matches both notices")
+    let div_notices = driver.find_elements(By.CSS_SELECTOR, "div.notice")
+    check_equal(div_notices.length(), 2, "find by css tag.class")
+    let buttons = driver.find_elements(By.CSS_SELECTOR, "button")
+    let button_ids = buttons.map(lambda element => element.get_attribute("id"))
+    check_equal(buttons.length(), 3, "find all buttons by css tag")
+    check(button_ids.contains("submit") and button_ids.contains("disabled-btn") and button_ids.contains("alert-btn"), "css tag matches every button")
+    check_equal(driver.find_element(By.XPATH, "//*[@id='password']").get_attribute("type"), "password", "find by xpath id")
+    # By.ID/NAME/CLASS_NAME/TAG_NAME are normalized to CSS selectors, just like
+    # Selenium for Python, because W3C drivers only accept standard strategies.
+    check_equal(driver.find_element(By.CSS_SELECTOR, "[name=\"password\"]").get_attribute("type"), "password", "css attribute selector")
+    check_equal(driver.find_element(By.CSS_SELECTOR, "[id=\"username\"]").get_attribute("name"), "username", "css id attribute selector")
+    check_equal(driver.find_element(By.CSS_SELECTOR, "input[type=\"checkbox\"]").get_attribute("id"), "remember", "css tag and attribute selector")
+    check_equal(driver.find_element(By.CSS_SELECTOR, "input").get_attribute("id") != nil, true, "find by css tag returns an element")
+    check_equal(driver.find_elements(By.TAG_NAME, "input").length(), 3, "find all inputs by tag name")
+    check_equal(driver.find_element(By.LINK_TEXT, "Forgot password?").get_attribute("id"), "forgot", "find by link text")
+    check_equal(driver.find_element(By.PARTIAL_LINK_TEXT, "Forgot").get_attribute("id"), "forgot", "find by partial link text")
+    check_equal(driver.find_element(By.ID, "disabled-btn").text(), "Disabled", "button text")
+    check_equal(driver.find_element(By.ID, "username").is_displayed(), true, "username displayed")
+    check_equal(driver.find_element(By.ID, "hidden").is_displayed(), false, "hidden element not displayed")
+    check_equal(driver.find_element(By.ID, "disabled-btn").is_enabled(), false, "disabled button not enabled")
+    check_equal(driver.find_element(By.ID, "submit").is_enabled(), true, "submit enabled")
+
+    # Attributes, properties, CSS, geometry
+    check_equal(by_id.get_attribute("placeholder"), "Username", "get_attribute placeholder")
+    check_equal(by_id.get_attribute("missing"), nil, "missing attribute is nil")
+    check_equal(by_id.get_dom_attribute("name"), "username", "get_dom_attribute name")
+    check_equal(by_id.value_of_css_property("display"), "block", "css display")
+    check_equal(driver.find_element(By.ID, "hidden").value_of_css_property("display"), "none", "css display none")
+    check_equal(by_id.value_of_css_property("color"), "rgb(0, 0, 0)", "css color")
+    let location = by_id.location()
+    check_equal(location["x"], 10, "location x")
+    check_equal(location["y"], 20, "location y")
+    let size = by_id.size()
+    check_equal(size["width"], 120, "size width")
+    check_equal(size["height"], 32, "size height")
+    let rect = by_id.rect()
+    check_equal(rect["width"], 120, "rect width")
+    check_contains(by_id.to_string(), "WebElement", "element to_string")
+
+    # Scoped search inside an element
+    let list = driver.find_element(By.ID, "items")
+    let items = list.find_elements(By.CLASS_NAME, "item")
+    check_equal(items.length(), 3, "scoped find_elements")
+    let texts = _sorted_texts(items)
+    check_equal(texts.join(","), "Alpha,Beta,Gamma", "item texts sorted")
+    let child = list.find_element(By.CSS_SELECTOR, "li.item")
+    check(texts.contains(child.text()), "scoped find_element returns an item")
+    check_equal(items[0].find_elements(By.TAG_NAME, "span").length(), 0, "scoped find_elements empty")
+    let notice = driver.find_element(By.CLASS_NAME, "notice")
+    check_equal(_sorted_texts(driver.find_elements(By.CLASS_NAME, "notice")).join(","), "Hidden,Ready", "all notices")
+    check_equal(notice.get_attribute("class"), "notice", "attribute class")
+
+    # Text inputs, Keys, clear, checkbox toggle
+    let username = driver.find_element(By.ID, "username")
+    username.send_keys("ali", "ce")
+    check_equal(username.get_attribute("value"), "alice", "send_keys concatenates arguments")
+    check_equal(username.get_property("value"), "alice", "get_property value")
+    username.clear()
+    check_equal(username.get_attribute("value"), "", "clear empties input")
+    username.send_keys("alice")
+    let password = driver.find_element(By.ID, "password")
+    password.clear()
+    password.send_keys("secret")
+    check_equal(password.get_attribute("value"), "secret", "password value")
+    let styled = driver.find_element(By.XPATH, "//input[@id='username']")
+    check_equal(styled.get_attribute("value"), "alice", "xpath id lookup value")
+
+    let remember = driver.find_element(By.ID, "remember")
+    check_equal(remember.is_selected(), false, "checkbox starts unselected")
+    remember.click()
+    check_equal(remember.is_selected(), true, "checkbox toggles on click")
+    remember.click()
+    check_equal(remember.is_selected(), false, "checkbox toggles back")
+
+    let alert_button = driver.find_element(By.ID, "alert-btn")
+    check_equal(alert_button.text(), "Show alert", "alert button text")
+    check_equal(list.tag_name(), "ul", "list tag name")
+}
+
+func test_form_flow_and_staleness(driver) {
+    driver.get("https://example.test/login")
+    let message = driver.find_element(By.ID, "message")
+    check_equal(message.text(), "Ready", "initial message")
+    driver.find_element(By.ID, "submit").click()
+    check_equal(message.text(), "Missing credentials", "login without credentials keeps page")
+    check_equal(driver.title(), "Login Page", "still on login page")
+
+    let username = driver.find_element(By.ID, "username")
+    let password = driver.find_element(By.ID, "password")
+    username.send_keys("alice")
+    password.send_keys("secret")
+    driver.find_element(By.ID, "submit").click()
+    check_equal(driver.title(), "Dashboard", "successful login navigates")
+    check_contains(driver.current_url(), "dashboard", "dashboard url")
+    check_equal(driver.find_element(By.CSS_SELECTOR, "h1#heading").text(), "Welcome", "dashboard heading")
+    check_equal(driver.find_element(By.TAG_NAME, "p").text(), "Signed in", "dashboard status")
+
+    # Elements from the previous page are stale.
+    var stale = false
+    try {
+        username.is_displayed()
+    } catch StaleElementReferenceException as error {
+        stale = true
+    }
+    check(stale, "old element raises StaleElementReferenceException")
+
+    driver.find_element(By.ID, "logout").click()
+    check_equal(driver.title(), "Login Page", "logout returns to login")
+
+    driver.find_element(By.LINK_TEXT, "Forgot password?").click()
+    check_equal(driver.title(), "Forgot password", "forgot link navigates")
+    check_equal(driver.find_element(By.TAG_NAME, "p").text(), "Check your email", "forgot hint text")
+    driver.find_element(By.ID, "back").click()
+    check_equal(driver.title(), "Login Page", "back link returns to login")
+}
+
+func test_errors(driver) {
+    driver.get("https://example.test/login")
+
+    var missing = false
+    try {
+        driver.find_element(By.ID, "does-not-exist")
+    } catch NoSuchElementException as error {
+        missing = true
+    }
+    check(missing, "missing element raises NoSuchElementException")
+
+    var empty = driver.find_elements(By.ID, "does-not-exist")
+    check_equal(empty.length(), 0, "find_elements returns empty array when nothing matches")
+
+    var not_interactable = false
+    try {
+        driver.find_element(By.ID, "disabled-btn").click()
+    } catch ElementNotInteractableException as error {
+        not_interactable = true
+    }
+    check(not_interactable, "disabled click raises ElementNotInteractableException")
+
+    var hidden_click = false
+    try {
+        driver.find_element(By.ID, "hidden").click()
+    } catch ElementNotInteractableException as error {
+        hidden_click = true
+    }
+    check(hidden_click, "hidden click raises ElementNotInteractableException")
+
+    var bad_window = false
+    try {
+        driver.switch_to_window("window-does-not-exist")
+    } catch NoSuchWindowException as error {
+        bad_window = true
+    }
+    check(bad_window, "unknown window raises NoSuchWindowException")
+
+    var bad_cookie = false
+    try {
+        driver.get_cookie("missing-cookie")
+    } catch NoSuchCookieException as error {
+        bad_cookie = true
+    }
+    check(bad_cookie, "missing cookie raises NoSuchCookieException")
+
+    var no_alert = false
+    try {
+        driver.switch_to_alert().text()
+    } catch NoAlertPresentException as error {
+        no_alert = true
+    }
+    check(no_alert, "alert without dialog raises NoAlertPresentException")
+
+    var bad_frame = false
+    try {
+        driver.switch_to_frame(0)
+    } catch NoSuchFrameException as error {
+        bad_frame = true
+    }
+    check(bad_frame, "unknown frame raises NoSuchFrameException")
+
+    var bad_script = false
+    try {
+        driver.execute_script("not a supported script")
+    } catch JavascriptException as error {
+        bad_script = true
+    }
+    check(bad_script, "bad script raises JavascriptException")
+
+    driver.switch_to_default_content()
+    driver.switch_to_parent_frame()
+    check(true, "default content and parent frame accepted")
+
+    # Closed/quit session raises InvalidSessionIdException.
+    let temp = WebDriver.remote(MOCK_URL)
+    check(temp.session_id != "", "temporary session created")
+    temp.quit()
+    check_equal(temp.session_id, "", "quit clears session id")
+    var invalid = false
+    try {
+        temp.title()
+    } catch InvalidSessionIdException as error {
+        invalid = true
+    }
+    check(invalid, "quit session raises InvalidSessionIdException")
+}
+
+func test_windows(driver) {
+    driver.get("https://example.test/login")
+    check_equal(driver.current_window_handle(), "window-1", "initial window handle")
+    check_equal(driver.window_handles().join(","), "window-1", "initial window handles")
+
+    let opened = driver.new_window()
+    check_equal(opened["handle"], "window-2", "new window handle")
+    check_equal(opened["type"], "tab", "new window type")
+    check_equal(driver.window_handles().join(","), "window-1,window-2", "handles after new window")
+    check_equal(driver.current_window_handle(), "window-1", "new tab does not steal focus in the mock")
+
+    driver.switch_to_window("window-2")
+    check_equal(driver.current_window_handle(), "window-2", "switched to second window")
+    let remaining = driver.close()
+    check_equal(remaining.join(","), "window-1", "close returns remaining handles")
+    check_equal(driver.window_handles().join(","), "window-1", "closed window removed")
+    check_equal(driver.current_window_handle(), "window-1", "fallback to remaining window")
+
+    let rect = driver.get_window_rect()
+    check_equal(rect["width"], 1280, "initial window width")
+    check_equal(rect["height"], 800, "initial window height")
+    let size = driver.set_window_size(900, 640)
+    check_equal(size["width"], 900, "set_window_size width")
+    check_equal(size["height"], 640, "set_window_size height")
+    let position = driver.set_window_position(15, 25)
+    check_equal(position["x"], 15, "set_window_position x")
+    check_equal(position["y"], 25, "set_window_position y")
+    let read_size = driver.get_window_size()
+    check_equal(read_size["height"], 640, "get_window_size height")
+    let read_position = driver.get_window_position()
+    check_equal(read_position["x"], 15, "get_window_position x")
+    driver.maximize_window()
+    check_equal(driver.get_window_rect()["width"], 1920, "maximize_window")
+    driver.minimize_window()
+    driver.fullscreen_window()
+    driver.set_window_rect(nil, nil, 1000, nil)
+    check_equal(driver.get_window_size()["width"], 1000, "set_window_rect partial update")
+}
+
+func test_cookies(driver) {
+    driver.get("https://example.test/login")
+    driver.delete_all_cookies()
+    check_equal(driver.get_cookies().length(), 0, "no cookies initially")
+
+    driver.add_cookie({"name": "session", "value": "abc123"})
+    driver.add_cookie({"name": "theme", "value": "dark"})
+    check_equal(driver.get_cookies().length(), 2, "two cookies stored")
+    check_equal(driver.get_cookie("session")["value"], "abc123", "cookie value")
+
+    driver.delete_cookie("session")
+    check_equal(driver.get_cookies().length(), 1, "cookie deleted")
+    check_equal(driver.get_cookie("theme")["value"], "dark", "other cookie kept")
+
+    driver.delete_all_cookies()
+    check_equal(driver.get_cookies().length(), 0, "all cookies deleted")
+}
+
+func test_scripts_timeouts_screenshots(driver) {
+    driver.get("https://example.test/dashboard")
+    check_equal(driver.execute_script("return document.title"), "Dashboard", "script returns title")
+    check_equal(driver.execute_script("return window.location.href"), "https://example.test/dashboard", "script returns url")
+    check_equal(driver.execute_script("return arguments[0] + arguments[1]", 2, 3), 5, "script sums args")
+    check_equal(driver.execute_script("return arguments[0] * 2", 21), 42, "script multiplies arg")
+    check_equal(driver.execute_script("return arguments.length", "a", "b", "c"), 3, "script arguments length")
+    check_equal(driver.execute_async_script("return arguments[0]", "done"), "done", "async script result")
+    check_equal(driver.execute_script("return true"), true, "script boolean")
+    check_equal(driver.execute_script("return null"), nil, "script null")
+
+    driver.implicitly_wait(1.5)
+    driver.set_page_load_timeout(30)
+    driver.set_script_timeout(5)
+    check(true, "timeouts accepted")
+
+    check_equal(driver.screenshot_as_base64(), PNG_1X1, "page screenshot base64")
+    let page_png = "tests/.page_screenshot_test.png"
+    if fs.exists(page_png) {
+        fs.remove(page_png)
+    }
+    check(driver.save_screenshot(page_png), "save_screenshot returns true")
+    check(fs.exists(page_png), "screenshot file exists")
+    check(fs.size(page_png) > 0, "screenshot file is not empty")
+    fs.remove(page_png)
+
+    let element = driver.find_element(By.ID, "heading")
+    check_equal(element.screenshot_as_base64(), PNG_1X1, "element screenshot base64")
+    let element_png = "tests/.element_screenshot_test.png"
+    if fs.exists(element_png) {
+        fs.remove(element_png)
+    }
+    check(element.screenshot(element_png), "element screenshot returns true")
+    check(fs.exists(element_png), "element screenshot file exists")
+    fs.remove(element_png)
+}
+
+func test_alerts(driver) {
+    driver.get("https://example.test/login")
+    driver.find_element(By.ID, "alert-btn").click()
+    let alert = driver.switch_to_alert()
+    check_equal(alert.text(), "Hello alert", "alert text")
+    alert.accept()
+    var gone = false
+    try {
+        alert.text()
+    } catch NoAlertPresentException as error {
+        gone = true
+    }
+    check(gone, "alert dismissed after accept")
+
+    driver.find_element(By.ID, "alert-btn").click()
+    let second = driver.switch_to_alert()
+    second.send_keys("typed answer")
+    check_equal(second.text(), "typed answer", "alert send_keys updates text")
+    second.dismiss()
+    var gone_again = false
+    try {
+        second.text()
+    } catch NoAlertPresentException as error {
+        gone_again = true
+    }
+    check(gone_again, "alert dismissed after dismiss")
+}
+
+func test_waits(driver) {
+    driver.get("https://example.test/login")
+    let wait = WebDriverWait.new(driver, 2, 0.1)
+
+    check_equal(wait.until(EC.title_is("Login Page")), true, "title_is")
+    check_equal(wait.until(EC.title_contains("Login")), true, "title_contains")
+    check_equal(wait.until(EC.url_to_be("https://example.test/login")), true, "url_to_be")
+    check_equal(wait.until(EC.url_contains("/login")), true, "url_contains")
+    check_equal(wait.until(EC.url_matches(".*example.test/login")), true, "url_matches")
+
+    let found = wait.until(EC.presence_of_element_located(By.ID, "username"))
+    check_equal(found.tag_name(), "input", "presence_of_element_located returns element")
+    let items = wait.until(EC.presence_of_all_elements_located(By.CLASS_NAME, "item"))
+    check_equal(items.length(), 3, "presence_of_all_elements_located")
+
+    let visible = wait.until(EC.visibility_of_element_located(By.ID, "submit"))
+    check_equal(visible.text(), "Sign in", "visibility_of_element_located")
+    check_equal(wait.until(EC.visibility_of(visible)).id, visible.id, "visibility_of existing element")
+    let visible_items = wait.until(EC.visibility_of_all_elements_located(By.CLASS_NAME, "item"))
+    check_equal(visible_items.length(), 3, "visibility_of_all_elements_located")
+    check_equal(wait.until(EC.invisibility_of_element_located(By.ID, "hidden")), true, "invisibility_of_element_located")
+    check_equal(wait.until(EC.invisibility_of_element_located(By.ID, "does-not-exist")), true, "missing element counts as invisible")
+    let clickable = wait.until(EC.element_to_be_clickable(By.ID, "submit"))
+    check_equal(clickable.text(), "Sign in", "element_to_be_clickable")
+    check_equal(wait.until(EC.text_to_be_present_in_element(By.ID, "message", "Ready")), true, "text_to_be_present_in_element")
+
+    let remember = driver.find_element(By.ID, "remember")
+    remember.click()
+    check_equal(wait.until(EC.element_to_be_selected(remember)).id, remember.id, "element_to_be_selected")
+    check_equal(wait.until(EC.element_located_to_be_selected(By.ID, "remember")).id, remember.id, "element_located_to_be_selected")
+    remember.click()
+
+    # until_not on a condition that is already false returns immediately.
+    check_equal(wait.until_not(EC.title_is("Dashboard")), false, "until_not false condition")
+
+    # Alert condition
+    driver.find_element(By.ID, "alert-btn").click()
+    let alert = wait.until(EC.alert_is_present())
+    check_equal(alert.text(), "Hello alert", "alert_is_present")
+    alert.accept()
+
+    # Timeouts and ignored errors
+    let quick = WebDriverWait.new(driver, 0.4, 0.1)
+    var timed_out = false
+    let started = time.timestamp()
+    try {
+        quick.until(EC.visibility_of_element_located(By.ID, "hidden"))
+    } catch TimeoutException as error {
+        timed_out = str(error).contains("TimeoutException") or str(error).contains("not met")
+    }
+    let elapsed = time.timestamp() - started
+    check(timed_out, "hidden element times out in visibility condition")
+    check(elapsed >= 300 and elapsed < 3000, "wait polls until timeout (" + str(elapsed) + " ms)")
+
+    var missing_timed_out = false
+    try {
+        quick.until(EC.presence_of_element_located(By.ID, "does-not-exist"), "custom wait message")
+    } catch TimeoutException as error {
+        missing_timed_out = str(error).contains("custom wait message")
+    }
+    check(missing_timed_out, "missing element raises TimeoutException with custom message")
+
+    var disabled_timed_out = false
+    try {
+        quick.until(EC.element_to_be_clickable(By.ID, "disabled-btn"))
+    } catch TimeoutException as error {
+        disabled_timed_out = true
+    }
+    check(disabled_timed_out, "disabled element is never clickable")
+
+    # Staleness detection
+    let stale_candidate = driver.find_element(By.ID, "username")
+    let stale_wait = WebDriverWait.new(driver, 2, 0.1)
+    check_equal(stale_wait.until_not(EC.staleness_of(stale_candidate)), false, "fresh element is not stale")
+    driver.get("https://example.test/forgot")
+    check_equal(stale_wait.until(EC.staleness_of(stale_candidate)), true, "navigated element becomes stale")
+}
+
+func test_remote_capabilities() {
+    let options = FirefoxOptions.new().headless()
+    let driver = WebDriver.remote(MOCK_URL, options)
+    check_equal(driver.capabilities["browserName"], "firefox", "firefox options forwarded to session")
+    driver.get("https://example.test/login")
+    check_equal(driver.find_element(By.ID, "message").text(), "Ready", "second session works")
+    driver.quit()
+
+    let plain = WebDriver.remote(MOCK_URL)
+    check_equal(plain.capabilities["browserName"], "mock", "default mock browser name")
+    plain.quit()
+}
+
+func run_all(driver) {
+    test_constants()
+    test_options()
+    test_service_errors()
+    test_session_and_navigation(driver)
+    test_finding_and_elements(driver)
+    test_form_flow_and_staleness(driver)
+    test_errors(driver)
+    test_windows(driver)
+    test_cookies(driver)
+    test_scripts_timeouts_screenshots(driver)
+    test_alerts(driver)
+    test_waits(driver)
+    test_remote_capabilities()
+}
+
+var mock_pid = _launch_mock()
+var failure = nil
+try {
+    _wait_for_mock()
+    let driver = WebDriver.remote(MOCK_URL, ChromeOptions.new().headless())
+    run_all(driver)
+    driver.quit()
+} catch Exception as error {
+    failure = error
+}
+_terminate_mock(mock_pid)
+if failure != nil {
+    throw failure
+}
+println "All selenium tests passed (" + str(21) + "+ checks)."

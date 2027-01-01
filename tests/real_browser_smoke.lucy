@@ -1,0 +1,132 @@
+# Optional real-browser smoke test. Requires Chrome and a matching chromedriver.
+# Run from the repository root:
+#
+#     lucy tests/real_browser_smoke.lucy [path-to-chromedriver] [path-to-chrome]
+#
+# Without arguments chromedriver is looked up on PATH.
+
+import selenium
+from selenium import By, Keys, WebDriver, WebDriverWait, EC, ChromeOptions, Service
+
+func check(condition, message) {
+    if !condition {
+        throw "AssertionError: " + message
+    }
+}
+
+func check_equal(actual, expected, message) {
+    if actual != expected {
+        throw "AssertionError: " + message + " (expected " + str(expected) + ", got " + str(actual) + ")"
+    }
+}
+
+let args = system.argv()
+var driver_path = ""
+if args.length() > 0 {
+    driver_path = str(args[0])
+}
+var chrome_path = ""
+if args.length() > 1 {
+    chrome_path = str(args[1])
+}
+
+var html = "<html><head><title>Real Smoke</title></head><body>"
+html = html + "<h1 id='heading'>Hello from Chrome</h1>"
+html = html + "<input id='name' name='name' type='text' placeholder='Your name'>"
+html = html + "<button id='greet' type='button' onclick=\"document.getElementById('out').textContent = 'Hi ' + document.getElementById('name').value;\">Greet</button>"
+html = html + "<p id='out' class='result'>waiting</p>"
+html = html + "<div id='hidden' style='display:none'>secret</div>"
+html = html + "<input id='agree' type='checkbox'>"
+html = html + "<ul id='items'><li class='item'>One</li><li class='item'>Two</li><li class='item'>Three</li></ul>"
+html = html + "<script>function add(a, b) { return a + b; } function delayed(cb, v) { setTimeout(function() { cb(v * 2); }, 100); }</script>"
+html = html + "</body></html>"
+let page = "data:text/html;charset=utf-8," + text.url_encode(html)
+
+let options = ChromeOptions.new().headless().window_size(1280, 800).add_argument("--disable-gpu")
+if chrome_path != "" {
+    options.set_binary(chrome_path)
+}
+let service = Service.chromedriver(driver_path, 9515)
+let driver = WebDriver.chrome(options, service)
+println "session: " + driver.session_id
+println "capabilities browser: " + str(driver.capabilities.get("browserName")) + " " + str(driver.capabilities.get("browserVersion"))
+
+try {
+    driver.get(page)
+    check_equal(driver.title(), "Real Smoke", "title")
+    check(driver.current_url().starts_with("data:text/html"), "current_url")
+    check(driver.page_source().contains("Hello from Chrome"), "page source")
+
+    let heading = driver.find_element(By.ID, "heading")
+    check_equal(heading.tag_name(), "h1", "heading tag")
+    check_equal(heading.text(), "Hello from Chrome", "heading text")
+    check_equal(heading.is_displayed(), true, "heading displayed")
+
+    let name = driver.find_element(By.NAME, "name")
+    name.send_keys("Lucy")
+    check_equal(name.get_attribute("value"), "Lucy", "typed value")
+    check_equal(name.get_property("value"), "Lucy", "typed property")
+
+    driver.find_element(By.CSS_SELECTOR, "button#greet").click()
+    let wait = WebDriverWait.new(driver, 5, 0.1)
+    wait.until(EC.text_to_be_present_in_element(By.ID, "out", "Hi Lucy"))
+    check_equal(driver.find_element(By.CSS_SELECTOR, "p.result").text(), "Hi Lucy", "greeting text")
+
+    check_equal(driver.find_element(By.ID, "hidden").is_displayed(), false, "hidden element not displayed")
+    check_equal(driver.find_element(By.XPATH, "//*[@id='hidden']").value_of_css_property("display"), "none", "hidden css display")
+    check_equal(driver.find_elements(By.CLASS_NAME, "item").length(), 3, "three list items")
+    let texts = driver.find_elements(By.CSS_SELECTOR, "li.item").map(lambda element => element.text())
+    check(texts.contains("Two"), "list item text")
+
+    let agree = driver.find_element(By.XPATH, "//input[@id='agree']")
+    check_equal(agree.is_selected(), false, "checkbox unselected")
+    agree.click()
+    check_equal(agree.is_selected(), true, "checkbox selected")
+
+    let rect = heading.rect()
+    check(rect["width"] > 0 and rect["height"] > 0, "element rect has size")
+    let location = heading.location()
+    check(location["x"] >= 0 and location["y"] >= 0, "element location")
+    let size = heading.size()
+    check(size["width"] > 0, "element size")
+
+    check_equal(driver.execute_script("return arguments[0] + arguments[1]", 20, 22), 42, "sync script")
+    check_equal(driver.execute_async_script("let cb = arguments[arguments.length - 1]; delayed(cb, arguments[0]);", 21), 42, "async script")
+    check_equal(driver.execute_script("return document.querySelectorAll('li.item').length"), 3, "script in page")
+
+    let rect_before = driver.get_window_rect()
+    check(rect_before["width"] > 0, "window rect readable")
+    let resized = driver.set_window_rect(nil, nil, 1100, 700)
+    check_equal(resized["width"], 1100, "window resized width")
+
+    let original = driver.current_window_handle()
+    let opened = driver.new_window("tab")
+    check(opened["handle"] != original, "new tab handle differs")
+    check_equal(driver.window_handles().length(), 2, "two window handles")
+    driver.switch_to_window(opened["handle"])
+    driver.get("about:blank")
+    driver.close()
+    check_equal(driver.window_handles().length(), 1, "tab closed")
+    driver.switch_to_window(original)
+    driver.get(page)
+
+    let page_png = "tests/.real_page.png"
+    if fs.exists(page_png) { fs.remove(page_png) }
+    driver.save_screenshot(page_png)
+    check(fs.exists(page_png) and fs.size(page_png) > 1000, "page screenshot written")
+    fs.remove(page_png)
+    let element_png = "tests/.real_element.png"
+    if fs.exists(element_png) { fs.remove(element_png) }
+    driver.find_element(By.ID, "heading").screenshot(element_png)
+    check(fs.exists(element_png) and fs.size(element_png) > 100, "element screenshot written")
+    fs.remove(element_png)
+
+    driver.find_element(By.ID, "name").send_keys(Keys.BACKSPACE)
+    println "real Chrome smoke test passed"
+} catch Exception as error {
+    driver.quit()
+    throw error
+}
+driver.quit()
+check(!service.is_running(), "chromedriver stopped after quit")
+println "chromedriver stopped cleanly"

@@ -1,0 +1,4 @@
+name = "selenium"
+version = "0.1.0"
+lucy = ">=2.1.0"
+entry = "src/init.lucy"

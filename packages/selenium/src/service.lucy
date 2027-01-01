@@ -1,0 +1,166 @@
+# Driver service management: locate, start, and stop a WebDriver binary
+# such as chromedriver, geckodriver, or msedgedriver.
+
+class Service {
+    static func chromedriver(path = "", port = 9515) {
+        return Service.new("chromedriver", path, port, [])
+    }
+
+    static func geckodriver(path = "", port = 4444) {
+        return Service.new("geckodriver", path, port, [])
+    }
+
+    static func edgedriver(path = "", port = 9515) {
+        return Service.new("msedgedriver", path, port, [])
+    }
+
+    func initialize(binary = "chromedriver", path = "", port = 9515, args = []) {
+        self.binary = binary
+        self.path = path
+        self.port = port
+        self.args = args
+        self.pid = nil
+    }
+
+    func url() {
+        return "http://127.0.0.1:" + str(self.port)
+    }
+
+    # Resolves the driver executable: explicit path first, then PATH lookup.
+    func executable() {
+        if self.path != "" {
+            if fs.exists(self.path) {
+                return self.path
+            }
+            throw "WebDriverException: driver executable not found at " + self.path
+        }
+        var found = nil
+        try {
+            found = system.which(self.binary)
+        } catch Exception as error {
+            found = nil
+        }
+        if found == nil or str(found) == "" {
+            throw "WebDriverException: " + self.binary + " was not found on PATH. Install it or pass an explicit path to Service."
+        }
+        return str(found)
+    }
+
+    # Argument vector passed to the driver executable.
+    func arguments() {
+        let result = []
+        if self.binary == "geckodriver" {
+            result.push("--port")
+            result.push(str(self.port))
+        } else {
+            result.push("--port=" + str(self.port))
+        }
+        for arg in self.args {
+            result.push(str(arg))
+        }
+        return result
+    }
+
+    # True when the driver answers GET /status.
+    func is_running() {
+        try {
+            let response = http.get(self.url() + "/status")
+            return response.ok
+        } catch Exception as error {
+            return false
+        }
+    }
+
+    func _quote_single(text) {
+        return "'" + str(text).replace("'", "''") + "'"
+    }
+
+    func _start_windows(executable, args) {
+        var quoted_args = []
+        for arg in args {
+            quoted_args.push(self._quote_single(arg))
+        }
+        let script = "(Start-Process -FilePath " + self._quote_single(executable) + " -ArgumentList @(" + quoted_args.join(",") + ") -WindowStyle Hidden -PassThru).Id"
+        var result = nil
+        try {
+            result = system.exec(["powershell", "-NoProfile", "-Command", script], {"timeout_ms": 15000})
+        } catch Exception as error {
+            throw "WebDriverException: failed to start " + self.binary + ": " + str(error)
+        }
+        let text = str(result.get("stdout") ?? "").strip()
+        if !result.get("success") or text == "" {
+            throw "WebDriverException: failed to start " + self.binary + ": " + str(result.get("stderr") ?? "").strip()
+        }
+        let pid = int(text)
+        if pid <= 0 {
+            throw "WebDriverException: failed to start " + self.binary + ": no process id returned"
+        }
+        return pid
+    }
+
+    func _start_posix(executable, args) {
+        let parts = [system.shell_escape(executable)]
+        for arg in args {
+            parts.push(system.shell_escape(arg))
+        }
+        let command_line = system.shell_join(parts) + " > /dev/null 2>&1"
+        let pid = system.spawn(command_line)
+        if pid == nil {
+            throw "WebDriverException: failed to start " + self.binary
+        }
+        return pid
+    }
+
+    # Starts the driver and waits until it responds, or returns self if a
+    # driver is already listening on the configured port.
+    func start(timeout_ms = 15000) {
+        if self.is_running() {
+            return self
+        }
+        let executable = self.executable()
+        let args = self.arguments()
+        if system.is_windows() {
+            self.pid = self._start_windows(executable, args)
+        } else {
+            self.pid = self._start_posix(executable, args)
+        }
+        var waited = 0
+        while waited < timeout_ms {
+            if self.is_running() {
+                return self
+            }
+            sleep(100)
+            waited += 100
+        }
+        self.stop()
+        throw "WebDriverException: timed out waiting for " + self.binary + " on " + self.url()
+    }
+
+    # Stops a driver process started by this Service. Drivers that were
+    # already running before start() are left alone.
+    func stop() {
+        if self.pid == nil {
+            return nil
+        }
+        let pid = self.pid
+        self.pid = nil
+        if system.is_windows() {
+            try {
+                system.exec(["taskkill", "/PID", str(pid), "/T", "/F"], {"timeout_ms": 10000})
+            } catch Exception as error {
+                # Process already exited; nothing else to do.
+            }
+        } else {
+            try {
+                system.kill(9, pid)
+            } catch Exception as error {
+                # Process already exited; nothing else to do.
+            }
+        }
+        return nil
+    }
+
+    func to_string() {
+        return "<Service " + self.binary + " " + self.url() + ">"
+    }
+}

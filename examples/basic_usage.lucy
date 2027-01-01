@@ -1,0 +1,56 @@
+# Basic selenium usage against a real browser.
+#
+# Requires Chrome and chromedriver on PATH (or LUCY_BIN-compatible setup):
+#   lucy examples/basic_usage.lucy
+#
+# The script starts chromedriver on port 9515 through Service, opens a
+# headless Chrome session, and shuts everything down at the end.
+
+import selenium
+from selenium import By, Keys, WebDriver, WebDriverWait, EC, ChromeOptions, Service
+
+# 1. Start a headless Chrome session. WebDriver.chrome() starts chromedriver
+#    automatically with default settings.
+let options = ChromeOptions.new().headless().window_size(1280, 800)
+let driver = WebDriver.chrome(options)
+
+# 2. Navigate and read page metadata.
+driver.get("https://example.com")
+println "Title: " + driver.title()
+println "URL: " + driver.current_url()
+
+# 3. Find elements and inspect them.
+let heading = driver.find_element(By.TAG_NAME, "h1")
+println "Heading: " + heading.text()
+println "Heading displayed: " + str(heading.is_displayed())
+
+let links = driver.find_elements(By.TAG_NAME, "a")
+println "Links on page: " + str(links.length())
+for link in links {
+    println "  " + link.text() + " -> " + str(link.get_attribute("href"))
+}
+
+# 4. Wait for a condition, interact with elements, and send special keys.
+let wait = WebDriverWait.new(driver, 10, 0.25)
+let clickable_link = wait.until(EC.element_to_be_clickable(By.TAG_NAME, "a"))
+clickable_link.click()
+wait.until(EC.title_contains("Example"))
+
+# 5. Run JavaScript and save a screenshot.
+let title_from_script = driver.execute_script("return document.title")
+println "Script title: " + str(title_from_script)
+driver.save_screenshot("example.png")
+println "Screenshot written to example.png"
+
+# 6. Connect to the same driver with an explicit Service (reuses the running
+#    driver if the port already answers) and with raw options.
+driver.quit()
+
+let service = Service.chromedriver("", 9515)
+let second = WebDriver.chrome(ChromeOptions.new().headless(), service)
+second.get("https://example.com")
+println "Second session title: " + second.title()
+second.quit()
+
+# 7. Keys can be concatenated with text before send_keys().
+println "ENTER key value length: " + str(Keys.ENTER.length())

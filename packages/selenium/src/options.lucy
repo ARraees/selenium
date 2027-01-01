@@ -1,0 +1,155 @@
+# Browser option builders. Each options object produces a W3C
+# `alwaysMatch` capabilities map via `to_capabilities()`.
+
+class Options {
+    func initialize(browser) {
+        self.browser = browser
+        self.args = []
+        self.prefs = {}
+        self.extensions = []
+        self.experimental = {}
+        self.binary = ""
+        self.capabilities = {}
+    }
+
+    # Adds a command-line switch, e.g. "--headless=new".
+    func add_argument(argument) {
+        self.args.push(argument)
+        return self
+    }
+
+    # Adds a browser preference, e.g. download.default_directory.
+    func add_preference(name, value) {
+        self.prefs[name] = value
+        return self
+    }
+
+    # Adds a base64-encoded extension (.crx) for Chromium-based browsers.
+    func add_extension(encoded_extension) {
+        self.extensions.push(encoded_extension)
+        return self
+    }
+
+    # Adds a vendor-specific, browser-qualified capability.
+    func add_experimental_option(name, value) {
+        self.experimental[name] = value
+        return self
+    }
+
+    # Sets an explicit browser binary path.
+    func set_binary(path) {
+        self.binary = path
+        return self
+    }
+
+    # Sets a top-level capability such as "acceptInsecureCerts".
+    func set_capability(name, value) {
+        self.capabilities[name] = value
+        return self
+    }
+
+    # Shorthand for headless mode on the selected browser.
+    func headless() {
+        if self.browser == "firefox" {
+            self.args.push("-headless")
+        } else {
+            self.args.push("--headless=new")
+        }
+        return self
+    }
+
+    # Shorthand for the initial window size.
+    func window_size(width, height) {
+        if self.browser == "firefox" {
+            self.args.push("--width=" + str(width))
+            self.args.push("--height=" + str(height))
+        } else {
+            self.args.push("--window-size=" + str(width) + "," + str(height))
+        }
+        return self
+    }
+
+    func options_key() {
+        if self.browser == "firefox" {
+            return "moz:firefoxOptions"
+        }
+        if self.browser == "msedge" {
+            return "ms:edgeOptions"
+        }
+        return "goog:chromeOptions"
+    }
+
+    func to_capabilities() {
+        let result = {}
+        for key in self.capabilities.keys() {
+            result[key] = self.capabilities[key]
+        }
+        result["browserName"] = self.browser
+        let vendor = {}
+        if self.args.length() > 0 {
+            vendor["args"] = self.args
+        }
+        if self.prefs.keys().length() > 0 {
+            vendor["prefs"] = self.prefs
+        }
+        if self.extensions.length() > 0 {
+            vendor["extensions"] = self.extensions
+        }
+        if self.binary != "" {
+            vendor["binary"] = self.binary
+        }
+        for key in self.experimental.keys() {
+            vendor[key] = self.experimental[key]
+        }
+        if vendor.keys().length() > 0 {
+            result[self.options_key()] = vendor
+        }
+        return result
+    }
+}
+
+class ChromeOptions < Options {
+    func initialize() {
+        self.browser = "chrome"
+        self.args = []
+        self.prefs = {}
+        self.extensions = []
+        self.experimental = {}
+        self.binary = ""
+        self.capabilities = {}
+    }
+}
+
+class EdgeOptions < Options {
+    func initialize() {
+        self.browser = "msedge"
+        self.args = []
+        self.prefs = {}
+        self.extensions = []
+        self.experimental = {}
+        self.binary = ""
+        self.capabilities = {}
+    }
+}
+
+class FirefoxOptions < Options {
+    func initialize() {
+        self.browser = "firefox"
+        self.args = []
+        self.prefs = {}
+        self.extensions = []
+        self.experimental = {}
+        self.binary = ""
+        self.capabilities = {}
+    }
+
+    func set_binary(path) {
+        self.binary = path
+        return self
+    }
+
+    func add_preference(name, value) {
+        self.prefs[name] = value
+        return self
+    }
+}

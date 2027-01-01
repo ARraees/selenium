@@ -1,0 +1,353 @@
+# WebDriver: browser session controller.
+# Mirrors selenium.webdriver.remote.webdriver.WebDriver.
+
+from transport import Transport
+from element import WebElement
+from alert import Alert
+from options import Options, ChromeOptions, FirefoxOptions, EdgeOptions
+from service import Service
+from locator import normalize
+
+func _milliseconds(seconds) {
+    return int(seconds * 1000)
+}
+
+func _capabilities_of(options) {
+    if options == nil {
+        return {}
+    }
+    if type(options) == "map" {
+        return options
+    }
+    return options.to_capabilities()
+}
+
+class WebDriver {
+    # Creates a Chrome session. Starts chromedriver unless a running one is
+    # provided through `service`.
+    static func chrome(options = nil, service = nil) {
+        let chosen_options = options ?? ChromeOptions.new()
+        let chosen_service = service ?? Service.chromedriver()
+        return WebDriver._start(chosen_options, chosen_service)
+    }
+
+    # Creates a Firefox session using geckodriver.
+    static func firefox(options = nil, service = nil) {
+        let chosen_options = options ?? FirefoxOptions.new()
+        let chosen_service = service ?? Service.geckodriver()
+        return WebDriver._start(chosen_options, chosen_service)
+    }
+
+    # Creates a Microsoft Edge session using msedgedriver.
+    static func edge(options = nil, service = nil) {
+        let chosen_options = options ?? EdgeOptions.new()
+        let chosen_service = service ?? Service.edgedriver()
+        return WebDriver._start(chosen_options, chosen_service)
+    }
+
+    # Connects to an already-running WebDriver endpoint (Selenium Grid,
+    # a shared chromedriver, or a custom driver server).
+    static func remote(command_executor = "http://127.0.0.1:4444", options = nil) {
+        return WebDriver.new(command_executor, _capabilities_of(options), nil)
+    }
+
+    static func _start(options, service) {
+        let capabilities = _capabilities_of(options)
+        service.start()
+        try {
+            return WebDriver.new(service.url(), capabilities, service)
+        } catch Exception as error {
+            service.stop()
+            throw error
+        }
+    }
+
+    func initialize(driver_url = "http://127.0.0.1:9515", capabilities = {}, service = nil) {
+        self.driver_url = driver_url
+        self.service = service
+        self.session_id = ""
+        self.capabilities = {}
+        self.transport = Transport.new(driver_url)
+        let payload = {"capabilities": {"alwaysMatch": capabilities, "firstMatch": [{}]}}
+        let result = self.transport.request("POST", "/session", payload)
+        if type(result) != "map" or result.get("sessionId") == nil {
+            throw "SessionNotCreatedException: driver did not return a sessionId"
+        }
+        self.session_id = str(result["sessionId"])
+        self.capabilities = result.get("capabilities") ?? {}
+        self.transport.session_id = self.session_id
+    }
+
+    # --- Navigation -------------------------------------------------------
+
+    func get(url) {
+        self.transport.session("POST", "/url", {"url": url})
+        return nil
+    }
+
+    func title() {
+        return str(self.transport.session("GET", "/title") ?? "")
+    }
+
+    func current_url() {
+        return str(self.transport.session("GET", "/url") ?? "")
+    }
+
+    func page_source() {
+        return str(self.transport.session("GET", "/source") ?? "")
+    }
+
+    func refresh() {
+        self.transport.session("POST", "/refresh", {})
+        return nil
+    }
+
+    func back() {
+        self.transport.session("POST", "/back", {})
+        return nil
+    }
+
+    func forward() {
+        self.transport.session("POST", "/forward", {})
+        return nil
+    }
+
+    # --- Finding elements ------------------------------------------------
+
+    func find_element(by, value) {
+        let locator = normalize(by, value)
+        let result = self.transport.session("POST", "/element", locator)
+        return WebElement.new(self.transport, Transport.element_id(result))
+    }
+
+    func find_elements(by, value) {
+        let locator = normalize(by, value)
+        let result = self.transport.session("POST", "/elements", locator)
+        var elements = []
+        if type(result) == "array" {
+            for item in result {
+                elements.push(WebElement.new(self.transport, Transport.element_id(item)))
+            }
+        }
+        return elements
+    }
+
+    # --- Scripts ---------------------------------------------------------
+
+    func execute_script(script, *args) {
+        return self.transport.session("POST", "/execute/sync", {"script": script, "args": args})
+    }
+
+    func execute_async_script(script, *args) {
+        return self.transport.session("POST", "/execute/async", {"script": script, "args": args})
+    }
+
+    # --- Timeouts --------------------------------------------------------
+
+    func implicitly_wait(seconds) {
+        self.transport.session("POST", "/timeouts", {"implicit": _milliseconds(seconds)})
+        return nil
+    }
+
+    func set_page_load_timeout(seconds) {
+        self.transport.session("POST", "/timeouts", {"pageLoad": _milliseconds(seconds)})
+        return nil
+    }
+
+    func set_script_timeout(seconds) {
+        self.transport.session("POST", "/timeouts", {"script": _milliseconds(seconds)})
+        return nil
+    }
+
+    # --- Windows and frames ---------------------------------------------
+
+    func current_window_handle() {
+        return str(self.transport.session("GET", "/window") ?? "")
+    }
+
+    func window_handles() {
+        let handles = self.transport.session("GET", "/window/handles")
+        if type(handles) == "array" {
+            return handles
+        }
+        return []
+    }
+
+    func switch_to_window(handle) {
+        self.transport.session("POST", "/window", {"handle": str(handle)})
+        return nil
+    }
+
+    # Opens a new tab ("tab") or window ("window") and returns the
+    # driver's {"handle": ..., "type": ...} response.
+    func new_window(kind = "tab") {
+        return self.transport.session("POST", "/window/new", {"type": kind})
+    }
+
+    func maximize_window() {
+        self.transport.session("POST", "/window/maximize", {})
+        return nil
+    }
+
+    func minimize_window() {
+        self.transport.session("POST", "/window/minimize", {})
+        return nil
+    }
+
+    func fullscreen_window() {
+        self.transport.session("POST", "/window/fullscreen", {})
+        return nil
+    }
+
+    func get_window_rect() {
+        let rect = self.transport.session("GET", "/window/rect")
+        if type(rect) == "map" {
+            return rect
+        }
+        return {"x": 0, "y": 0, "width": 0, "height": 0}
+    }
+
+    func set_window_rect(x = nil, y = nil, width = nil, height = nil) {
+        let payload = {}
+        if x != nil {
+            payload["x"] = x
+        }
+        if y != nil {
+            payload["y"] = y
+        }
+        if width != nil {
+            payload["width"] = width
+        }
+        if height != nil {
+            payload["height"] = height
+        }
+        let rect = self.transport.session("POST", "/window/rect", payload)
+        if type(rect) == "map" {
+            return rect
+        }
+        return {"x": 0, "y": 0, "width": 0, "height": 0}
+    }
+
+    func get_window_size() {
+        let rect = self.get_window_rect()
+        return {"width": rect["width"], "height": rect["height"]}
+    }
+
+    func set_window_size(width, height) {
+        let rect = self.set_window_rect(nil, nil, width, height)
+        return {"width": rect["width"], "height": rect["height"]}
+    }
+
+    func get_window_position() {
+        let rect = self.get_window_rect()
+        return {"x": rect["x"], "y": rect["y"]}
+    }
+
+    func set_window_position(x, y) {
+        let rect = self.set_window_rect(x, y, nil, nil)
+        return {"x": rect["x"], "y": rect["y"]}
+    }
+
+    # Switches into a frame: a WebElement, a frame element id string, or a
+    # zero-based frame index.
+    func switch_to_frame(frame) {
+        var reference = frame
+        if type(frame) == "map" {
+            reference = frame.get("id")
+        } else if type(frame) == "instance" {
+            reference = frame.id
+        }
+        self.transport.session("POST", "/frame", {"id": reference})
+        return nil
+    }
+
+    func switch_to_parent_frame() {
+        self.transport.session("POST", "/frame/parent", {})
+        return nil
+    }
+
+    func switch_to_default_content() {
+        self.transport.session("POST", "/frame", {"id": nil})
+        return nil
+    }
+
+    func switch_to_alert() {
+        return Alert.new(self.transport)
+    }
+
+    # --- Cookies ---------------------------------------------------------
+
+    func get_cookies() {
+        let cookies = self.transport.session("GET", "/cookie")
+        if type(cookies) == "array" {
+            return cookies
+        }
+        return []
+    }
+
+    func get_cookie(name) {
+        return self.transport.session("GET", "/cookie/" + text.url_encode(name))
+    }
+
+    func add_cookie(cookie) {
+        self.transport.session("POST", "/cookie", {"cookie": cookie})
+        return nil
+    }
+
+    func delete_cookie(name) {
+        self.transport.session("DELETE", "/cookie/" + text.url_encode(name))
+        return nil
+    }
+
+    func delete_all_cookies() {
+        self.transport.session("DELETE", "/cookie")
+        return nil
+    }
+
+    # --- Screenshots -----------------------------------------------------
+
+    func screenshot_as_base64() {
+        return str(self.transport.session("GET", "/screenshot") ?? "")
+    }
+
+    # Saves a PNG screenshot of the viewport and returns true.
+    func save_screenshot(path) {
+        let encoded = self.screenshot_as_base64()
+        fs.write(path, text.base64_decode(encoded))
+        return true
+    }
+
+    # --- Session lifecycle ----------------------------------------------
+
+    # Closes the current window/tab and returns the remaining window handles.
+    func close() {
+        let remaining = self.transport.session("DELETE", "/window")
+        if type(remaining) == "array" {
+            return remaining
+        }
+        return []
+    }
+
+    func quit() {
+        var failure = nil
+        if self.session_id != "" {
+            try {
+                self.transport.session("DELETE", "")
+            } catch Exception as error {
+                failure = error
+            }
+            self.session_id = ""
+        }
+        if self.service != nil {
+            self.service.stop()
+        }
+        if failure != nil {
+            throw failure
+        }
+        return nil
+    }
+
+    func to_string() {
+        return "<WebDriver " + self.driver_url + " session=" + self.session_id + ">"
+    }
+}

@@ -1,0 +1,61 @@
+# Explicit waits. Polls a condition callable until it returns a truthy value
+# (or, with until_not, a falsy value). Mirrors
+# selenium.webdriver.support.ui.WebDriverWait.
+
+class WebDriverWait {
+    func initialize(driver, timeout = 10, poll_frequency = 0.5) {
+        self.driver = driver
+        self.timeout = timeout
+        self.poll_frequency = poll_frequency
+    }
+
+    # Repeatedly calls condition(driver) until it returns a truthy value and
+    # returns that value. Raises TimeoutException when the timeout elapses.
+    func until(condition, message = "") {
+        return self._run(condition, true, message)
+    }
+
+    # Repeatedly calls condition(driver) until it returns a falsy value and
+    # returns that value. Raises TimeoutException when the timeout elapses.
+    func until_not(condition, message = "") {
+        return self._run(condition, false, message)
+    }
+
+    func _run(condition, expect_truthy, message) {
+        let step = int(self.poll_frequency * 1000)
+        if step <= 0 {
+            step = 50
+        }
+        let deadline = int(self.timeout * 1000)
+        var elapsed = 0
+        var last_error = ""
+        while true {
+            try {
+                let value = condition(self.driver)
+                if expect_truthy {
+                    if value {
+                        return value
+                    }
+                } else {
+                    if !value {
+                        return value
+                    }
+                }
+            } catch Exception as error {
+                last_error = str(error)
+            }
+            if elapsed >= deadline {
+                var detail = "condition was not met within " + str(self.timeout) + " seconds"
+                if message != "" {
+                    detail = message
+                }
+                if last_error != "" {
+                    detail = detail + " (last error: " + last_error + ")"
+                }
+                throw "TimeoutException: " + detail
+            }
+            sleep(step)
+            elapsed += step
+        }
+    }
+}

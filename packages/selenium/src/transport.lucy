@@ -1,0 +1,131 @@
+# Low-level W3C WebDriver HTTP transport.
+# Every Selenium command is a JSON-over-HTTP request to the driver
+# (chromedriver, geckodriver, msedgedriver, or Selenium Grid).
+
+# Maps W3C WebDriver error codes to Selenium-style exception categories.
+let _ERROR_CATEGORIES = {
+    "no such element": "NoSuchElementException",
+    "stale element reference": "StaleElementReferenceException",
+    "element not interactable": "ElementNotInteractableException",
+    "element click intercepted": "ElementClickInterceptedException",
+    "invalid element state": "InvalidElementStateException",
+    "no such window": "NoSuchWindowException",
+    "no such frame": "NoSuchFrameException",
+    "no such alert": "NoAlertPresentException",
+    "unexpected alert open": "UnexpectedAlertPresentException",
+    "no such cookie": "NoSuchCookieException",
+    "no such shadow root": "NoSuchShadowRootException",
+    "detached shadow root": "DetachedShadowRootException",
+    "invalid argument": "InvalidArgumentException",
+    "invalid selector": "InvalidSelectorException",
+    "invalid session id": "InvalidSessionIdException",
+    "session not created": "SessionNotCreatedException",
+    "timeout": "TimeoutException",
+    "script timeout": "ScriptTimeoutException",
+    "javascript error": "JavascriptException",
+    "move target out of bounds": "MoveTargetOutOfBoundsException",
+    "unknown command": "UnknownCommandException",
+    "unknown method": "UnknownMethodException",
+    "unsupported operation": "UnsupportedOperationException",
+    "unable to set cookie": "UnableToSetCookieException",
+    "unable to capture screen": "UnableToCaptureScreenException",
+    "unknown error": "WebDriverException"
+}
+
+class Transport {
+    func initialize(driver_url, session_id = "") {
+        self.driver_url = driver_url
+        self.session_id = session_id
+    }
+
+    # Sends a raw WebDriver command and returns the decoded `value` field.
+    # Non-2xx responses are raised as tagged Lucy exceptions, e.g.
+    # NoSuchElementException, StaleElementReferenceException, ...
+    func request(method, path, body = nil) {
+        let target = self.driver_url + path
+        let headers = {"Accept": "application/json"}
+        var payload = ""
+        if body != nil {
+            payload = data.json.stringify(body)
+            headers["Content-Type"] = "application/json; charset=utf-8"
+        }
+        var response = nil
+        try {
+            if method == "GET" {
+                response = http.get(target, headers)
+            } else if method == "POST" {
+                response = http.post(target, payload, headers)
+            } else if method == "DELETE" {
+                response = http.delete(target, headers)
+            } else if method == "PUT" {
+                response = http.put(target, payload, headers)
+            } else {
+                response = http.request(method, target, payload, headers)
+            }
+        } catch Exception as error {
+            throw "WebDriverException: " + str(error)
+        }
+        let parsed = self._decode(response)
+        if !response.ok {
+            self._raise(parsed, response.status)
+        }
+        if type(parsed) == "map" {
+            return parsed.get("value")
+        }
+        return parsed
+    }
+
+    # Sends a session-scoped command: /session/{session_id}{suffix}.
+    func session(method, suffix, body = nil) {
+        return self.request(method, "/session/" + self.session_id + suffix, body)
+    }
+
+    func _decode(response) {
+        let raw = response.body
+        if raw == nil or raw == "" {
+            return {}
+        }
+        try {
+            return data.json.parse(raw)
+        } catch Exception as error {
+            return raw
+        }
+    }
+
+    func _raise(parsed, status) {
+        var code = "unknown error"
+        var message = "HTTP " + str(status)
+        if type(parsed) == "map" {
+            let detail = parsed.get("value")
+            if type(detail) == "map" {
+                code = str(detail.get("error") ?? "unknown error")
+                message = str(detail.get("message") ?? message)
+                let data_field = detail.get("data")
+                if data_field != nil and type(data_field) == "string" and data_field != "" {
+                    if !message.contains(data_field) {
+                        message = message + " (" + data_field + ")"
+                    }
+                }
+            } else if detail != nil {
+                message = str(detail)
+            }
+        }
+        let category = _ERROR_CATEGORIES.get(code) ?? "WebDriverException"
+        throw category + ": " + message + " [" + code + ", HTTP " + str(status) + "]"
+    }
+
+    # Extracts an element id from a W3C element response value.
+    static func element_id(value) {
+        if type(value) == "map" {
+            let id = value.get("element-6066-11e4-a52e-4f735466cecf")
+            if id != nil {
+                return id
+            }
+            let legacy = value.get("ELEMENT")
+            if legacy != nil {
+                return legacy
+            }
+        }
+        return value
+    }
+}

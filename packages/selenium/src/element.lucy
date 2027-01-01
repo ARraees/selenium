@@ -1,0 +1,157 @@
+# WebElement: a reference to an element in the active browsing context.
+# Mirrors selenium.webdriver.remote.webelement.WebElement.
+
+from transport import Transport
+from locator import normalize
+
+func _join_keys(values) {
+    var text = ""
+    for value in values {
+        text = text + str(value)
+    }
+    return text
+}
+
+class WebElement {
+    func initialize(transport, element_id) {
+        self.transport = transport
+        self.id = element_id
+    }
+
+    func _path(suffix) {
+        return "/element/" + str(self.id) + suffix
+    }
+
+    # Clicks the element.
+    func click() {
+        self.transport.session("POST", self._path("/click"), {})
+        return nil
+    }
+
+    # Clears a text input or textarea.
+    func clear() {
+        self.transport.session("POST", self._path("/clear"), {})
+        return nil
+    }
+
+    # Sends keystrokes to the element. Accepts any number of strings and/or
+    # Keys constants; they are concatenated before sending.
+    func send_keys(*values) {
+        let text = _join_keys(values)
+        let payload = {"text": text, "value": text.chars()}
+        self.transport.session("POST", self._path("/value"), payload)
+        return nil
+    }
+
+    # Submits the enclosing form.
+    func submit() {
+        self.transport.session("POST", self._path("/submit"), {})
+        return nil
+    }
+
+    # Visible text of the element.
+    func text() {
+        return str(self.transport.session("GET", self._path("/text")) ?? "")
+    }
+
+    func tag_name() {
+        return str(self.transport.session("GET", self._path("/name")) ?? "")
+    }
+
+    # Attribute value, or nil when the attribute is absent. Like Selenium for
+    # Python, when the driver returns a non-string attribute value (for
+    # example a nil for an input's "value" attribute after typing) the live
+    # DOM property of the same name is returned instead.
+    func get_attribute(name) {
+        let value = self.transport.session("GET", self._path("/attribute/" + text.url_encode(name)))
+        if type(value) != "string" {
+            return self.transport.session("GET", self._path("/property/" + text.url_encode(name)))
+        }
+        return value
+    }
+
+    # Attribute value exactly as it appears in the DOM source.
+    func get_dom_attribute(name) {
+        let value = self.transport.session("GET", self._path("/attribute/" + text.url_encode(name)))
+        if value == nil {
+            return nil
+        }
+        return str(value)
+    }
+
+    # Live JavaScript property value (may be a string, number, boolean, or nil).
+    func get_property(name) {
+        return self.transport.session("GET", self._path("/property/" + text.url_encode(name)))
+    }
+
+    func is_displayed() {
+        return self.transport.session("GET", self._path("/displayed")) == true
+    }
+
+    func is_enabled() {
+        return self.transport.session("GET", self._path("/enabled")) == true
+    }
+
+    func is_selected() {
+        return self.transport.session("GET", self._path("/selected")) == true
+    }
+
+    # Top-left corner of the element: {"x": Number, "y": Number}.
+    func location() {
+        let rect = self.rect()
+        return {"x": rect["x"], "y": rect["y"]}
+    }
+
+    # Rendered size: {"width": Number, "height": Number}.
+    func size() {
+        let rect = self.rect()
+        return {"width": rect["width"], "height": rect["height"]}
+    }
+
+    func rect() {
+        let value = self.transport.session("GET", self._path("/rect"))
+        if type(value) == "map" {
+            return value
+        }
+        return {"x": 0, "y": 0, "width": 0, "height": 0}
+    }
+
+    func value_of_css_property(name) {
+        return str(self.transport.session("GET", self._path("/css/" + text.url_encode(name))) ?? "")
+    }
+
+    func screenshot_as_base64() {
+        return str(self.transport.session("GET", self._path("/screenshot")) ?? "")
+    }
+
+    # Saves a PNG screenshot of the element and returns true.
+    func screenshot(path) {
+        let encoded = self.screenshot_as_base64()
+        fs.write(path, text.base64_decode(encoded))
+        return true
+    }
+
+    # Finds the first descendant matching the locator.
+    func find_element(by, value) {
+        let locator = normalize(by, value)
+        let result = self.transport.session("POST", self._path("/element"), locator)
+        return WebElement.new(self.transport, Transport.element_id(result))
+    }
+
+    # Finds all descendants matching the locator.
+    func find_elements(by, value) {
+        let locator = normalize(by, value)
+        let result = self.transport.session("POST", self._path("/elements"), locator)
+        var elements = []
+        if type(result) == "array" {
+            for item in result {
+                elements.push(WebElement.new(self.transport, Transport.element_id(item)))
+            }
+        }
+        return elements
+    }
+
+    func to_string() {
+        return "<WebElement id=" + str(self.id) + ">"
+    }
+}

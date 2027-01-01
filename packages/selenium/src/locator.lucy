@@ -1,0 +1,29 @@
+# Locator normalization.
+# W3C WebDriver only guarantees the strategies "css selector", "xpath",
+# "link text", "partial link text", and "tag name". Selenium-style By.ID,
+# By.NAME, By.CLASS_NAME, and By.TAG_NAME are translated to equivalent CSS
+# selectors before they reach the driver, exactly like Selenium for Python.
+
+func _css_string(value) {
+    var escaped = str(value)
+    escaped = escaped.replace("\\", "\\\\")
+    escaped = escaped.replace("\"", "\\\"")
+    return "\"" + escaped + "\""
+}
+
+# Returns {"using": strategy, "value": selector} ready for /element(s).
+func normalize(by, value) {
+    if by == "id" {
+        return {"using": "css selector", "value": "[id=" + _css_string(value) + "]"}
+    }
+    if by == "name" {
+        return {"using": "css selector", "value": "[name=" + _css_string(value) + "]"}
+    }
+    if by == "class name" {
+        return {"using": "css selector", "value": "." + str(value)}
+    }
+    if by == "tag name" {
+        return {"using": "css selector", "value": str(value)}
+    }
+    return {"using": by, "value": value}
+}

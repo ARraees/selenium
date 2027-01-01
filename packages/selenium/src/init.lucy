@@ -1,0 +1,49 @@
+# Selenium public API for the Lucy language.
+# This entry point re-exports only the supported public types, values,
+# and functions. Implementation modules live beside this file.
+
+from by import By
+from keys import Keys
+from options import Options, ChromeOptions, FirefoxOptions, EdgeOptions
+from service import Service
+from transport import Transport
+from element import WebElement
+from alert import Alert
+from webdriver import WebDriver
+from wait import WebDriverWait
+
+from conditions import title_is, title_contains, url_to_be, url_contains, url_matches
+from conditions import presence_of_element_located, presence_of_all_elements_located
+from conditions import visibility_of_element_located, visibility_of, visibility_of_all_elements_located
+from conditions import invisibility_of_element_located, element_to_be_clickable
+from conditions import text_to_be_present_in_element, element_to_be_selected
+from conditions import element_located_to_be_selected, staleness_of, alert_is_present
+
+# Selenium-style aliases: expected_conditions as EC, webdriver as a namespace.
+let EC = {
+    "title_is": title_is,
+    "title_contains": title_contains,
+    "url_to_be": url_to_be,
+    "url_contains": url_contains,
+    "url_matches": url_matches,
+    "presence_of_element_located": presence_of_element_located,
+    "presence_of_all_elements_located": presence_of_all_elements_located,
+    "visibility_of_element_located": visibility_of_element_located,
+    "visibility_of": visibility_of,
+    "visibility_of_all_elements_located": visibility_of_all_elements_located,
+    "invisibility_of_element_located": invisibility_of_element_located,
+    "element_to_be_clickable": element_to_be_clickable,
+    "text_to_be_present_in_element": text_to_be_present_in_element,
+    "element_to_be_selected": element_to_be_selected,
+    "element_located_to_be_selected": element_located_to_be_selected,
+    "staleness_of": staleness_of,
+    "alert_is_present": alert_is_present
+}
+
+let webdriver = {
+    "WebDriver": WebDriver,
+    "ChromeOptions": ChromeOptions,
+    "FirefoxOptions": FirefoxOptions,
+    "EdgeOptions": EdgeOptions,
+    "Service": Service
+}

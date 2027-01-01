@@ -1,0 +1,31 @@
+# Alert: JavaScript alert/confirm/prompt dialog handle.
+# Mirrors selenium.webdriver.common.alert.Alert.
+
+class Alert {
+    func initialize(transport) {
+        self.transport = transport
+    }
+
+    # Dismisses (cancels) the dialog.
+    func dismiss() {
+        self.transport.session("POST", "/alert/dismiss", {})
+        return nil
+    }
+
+    # Accepts (confirms) the dialog.
+    func accept() {
+        self.transport.session("POST", "/alert/accept", {})
+        return nil
+    }
+
+    # Text shown in the dialog.
+    func text() {
+        return str(self.transport.session("GET", "/alert/text") ?? "")
+    }
+
+    # Sends text to a prompt dialog before accepting/dismissing it.
+    func send_keys(value) {
+        self.transport.session("POST", "/alert/text", {"text": str(value)})
+        return nil
+    }
+}

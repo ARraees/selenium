@@ -1,0 +1,217 @@
+# Expected conditions for WebDriverWait.
+# Each function returns a condition callable(driver) -> value | false.
+# Mirrors selenium.webdriver.support.expected_conditions.
+
+func title_is(title) {
+    func check(driver) {
+        return driver.title() == title
+    }
+    return check
+}
+
+func title_contains(partial) {
+    func check(driver) {
+        return driver.title().contains(partial)
+    }
+    return check
+}
+
+func url_to_be(url) {
+    func check(driver) {
+        return driver.current_url() == url
+    }
+    return check
+}
+
+func url_contains(partial) {
+    func check(driver) {
+        return driver.current_url().contains(partial)
+    }
+    return check
+}
+
+func url_matches(pattern) {
+    func check(driver) {
+        try {
+            return text.match(pattern, driver.current_url())
+        } catch Exception as error {
+            return false
+        }
+    }
+    return check
+}
+
+func presence_of_element_located(by, value) {
+    func check(driver) {
+        try {
+            return driver.find_element(by, value)
+        } catch Exception as error {
+            return false
+        }
+    }
+    return check
+}
+
+func presence_of_all_elements_located(by, value) {
+    func check(driver) {
+        try {
+            let elements = driver.find_elements(by, value)
+            if elements.length() > 0 {
+                return elements
+            }
+            return false
+        } catch Exception as error {
+            return false
+        }
+    }
+    return check
+}
+
+func visibility_of_element_located(by, value) {
+    func check(driver) {
+        try {
+            let element = driver.find_element(by, value)
+            if element.is_displayed() {
+                return element
+            }
+            return false
+        } catch Exception as error {
+            return false
+        }
+    }
+    return check
+}
+
+func visibility_of(element) {
+    func check(driver) {
+        try {
+            if element.is_displayed() {
+                return element
+            }
+            return false
+        } catch Exception as error {
+            return false
+        }
+    }
+    return check
+}
+
+func visibility_of_all_elements_located(by, value) {
+    func check(driver) {
+        try {
+            let elements = driver.find_elements(by, value)
+            if elements.length() == 0 {
+                return false
+            }
+            var visible = []
+            for element in elements {
+                if element.is_displayed() {
+                    visible.push(element)
+                }
+            }
+            if visible.length() == elements.length() {
+                return visible
+            }
+            return false
+        } catch Exception as error {
+            return false
+        }
+    }
+    return check
+}
+
+func invisibility_of_element_located(by, value) {
+    func check(driver) {
+        try {
+            let element = driver.find_element(by, value)
+            if element.is_displayed() {
+                return false
+            }
+            return true
+        } catch Exception as error {
+            return true
+        }
+    }
+    return check
+}
+
+func element_to_be_clickable(by, value) {
+    func check(driver) {
+        try {
+            let element = driver.find_element(by, value)
+            if element.is_displayed() and element.is_enabled() {
+                return element
+            }
+            return false
+        } catch Exception as error {
+            return false
+        }
+    }
+    return check
+}
+
+func text_to_be_present_in_element(by, value, expected_text) {
+    func check(driver) {
+        try {
+            let element = driver.find_element(by, value)
+            return element.text().contains(expected_text)
+        } catch Exception as error {
+            return false
+        }
+    }
+    return check
+}
+
+func element_to_be_selected(element) {
+    func check(driver) {
+        try {
+            if element.is_selected() {
+                return element
+            }
+            return false
+        } catch Exception as error {
+            return false
+        }
+    }
+    return check
+}
+
+func element_located_to_be_selected(by, value) {
+    func check(driver) {
+        try {
+            let element = driver.find_element(by, value)
+            if element.is_selected() {
+                return element
+            }
+            return false
+        } catch Exception as error {
+            return false
+        }
+    }
+    return check
+}
+
+func staleness_of(element) {
+    func check(driver) {
+        try {
+            element.is_enabled()
+            return false
+        } catch Exception as error {
+            return true
+        }
+    }
+    return check
+}
+
+func alert_is_present() {
+    func check(driver) {
+        try {
+            let alert = driver.switch_to_alert()
+            alert.text()
+            return alert
+        } catch Exception as error {
+            return false
+        }
+    }
+    return check
+}

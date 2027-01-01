@@ -1,0 +1,938 @@
+# Minimal W3C WebDriver server implemented in pure Lucy.
+# It speaks enough of the protocol to exercise the selenium package without
+# a real browser: sessions, navigation, element lookup and interaction,
+# windows, cookies, alerts, frames, timeouts, scripts, and screenshots.
+#
+# Usage: lucy tests/mock_driver.lucy [port]     (default port: 9600)
+#
+# The "browser" serves three scripted pages:
+#   /login      - a sign-in form with inputs, buttons, a link, a hidden
+#                 element, a checkbox, an alert trigger, and a list.
+#   /dashboard  - shown after a successful sign-in.
+#   /forgot     - a simple informational page.
+# plus a blank home page for every other URL.
+
+let _DEFAULT_PORT = 9600
+let _PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+func _ok(value) {
+    return {"status": 200, "body": {"value": value}}
+}
+
+func _err(status, code, message) {
+    return {
+        "status": status,
+        "body": {"value": {"error": code, "message": message, "stacktrace": ""}}
+    }
+}
+
+func _reason(status) {
+    if status == 200 { return "OK" }
+    if status == 400 { return "Bad Request" }
+    if status == 404 { return "Not Found" }
+    if status == 405 { return "Method Not Allowed" }
+    if status == 500 { return "Internal Server Error" }
+    return "OK"
+}
+
+func _between(text, start_marker, end_marker) {
+    let start = text.index_of(start_marker)
+    if start == nil { return nil }
+    let offset = start + start_marker.length()
+    let rest = text.slice(offset, text.length())
+    let finish = rest.index_of(end_marker)
+    if finish == nil { return nil }
+    return rest.slice(0, finish)
+}
+
+func _has_class(element, name) {
+    let classes = str(element["attrs"].get("class") ?? "")
+    if classes == "" { return false }
+    return classes.split(" ").contains(name)
+}
+
+func _read_request(client) {
+    var raw = ""
+    var header_end = nil
+    while header_end == nil {
+        let chunk = client.recv(65536)
+        if chunk == nil or chunk == "" {
+            return nil
+        }
+        raw = raw + str(chunk)
+        header_end = raw.index_of("\r\n\r\n")
+    }
+    let head = raw.slice(0, header_end)
+    var body = raw.slice(header_end + 4, raw.length())
+    let lines = head.split("\r\n")
+    let request_line = lines[0].split(" ")
+    let headers = {}
+    var i = 1
+    while i < lines.length() {
+        let line = lines[i]
+        let sep = line.index_of(":")
+        if sep != nil {
+            let key = line.slice(0, sep).strip().lower()
+            let value = line.slice(sep + 1, line.length()).strip()
+            headers[key] = value
+        }
+        i += 1
+    }
+    let length = int(headers.get("content-length") ?? "0")
+    while body.length() < length {
+        let chunk = client.recv(65536)
+        if chunk == nil or chunk == "" {
+            break
+        }
+        body = body + str(chunk)
+    }
+    let method = request_line[0]
+    let target = request_line[1]
+    let path = str(target.split("?")[0])
+    return {"method": method, "path": path, "headers": headers, "body": body}
+}
+
+func _write_response(client, status, payload) {
+    let body = data.json.stringify(payload)
+    let header = "HTTP/1.1 " + str(status) + " " + _reason(status) + "\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + str(body.byte_length()) + "\r\nConnection: close\r\n\r\n"
+    client.send(header + body)
+}
+
+class MockDriver {
+    func initialize() {
+        self.sessions = {}
+        self.next_session = 0
+    }
+
+    # --- Session state ---------------------------------------------------
+
+    func _new_session(body) {
+        self.next_session += 1
+        let sid = "mock-session-" + str(self.next_session)
+        var requested = {}
+        let capabilities = body.get("capabilities")
+        if type(capabilities) == "map" {
+            let always = capabilities.get("alwaysMatch")
+            if type(always) == "map" {
+                requested = always
+            }
+        }
+        let state = {
+            "id": sid,
+            "requested": requested,
+            "capabilities": {
+                "browserName": str(requested.get("browserName") ?? "mock"),
+                "browserVersion": "1.0",
+                "platformName": "lucy-mock",
+                "acceptInsecureCerts": requested.get("acceptInsecureCerts") == true
+            },
+            "url": "about:blank",
+            "path": "",
+            "title": "Mock Home",
+            "history": ["about:blank"],
+            "history_index": 0,
+            "handles": ["window-1"],
+            "current": "window-1",
+            "next_window": 1,
+            "rect": {"x": 0, "y": 0, "width": 1280, "height": 800},
+            "cookies": {},
+            "elements": {},
+            "next_element": 0,
+            "timeouts": {"implicit": 0, "pageLoad": 300000, "script": 30000},
+            "alert": nil,
+            "window_closed": false
+        }
+        self.sessions[sid] = state
+        self._load(state, "about:blank", false)
+        return _ok({
+            "sessionId": sid,
+            "capabilities": state["capabilities"]
+        })
+    }
+
+    # --- Scripted pages --------------------------------------------------
+
+    func _add(state, parent, tag, attrs, options) {
+        state["next_element"] += 1
+        let id = "el-" + str(state["next_element"])
+        let rect = options.get("rect") ?? {"x": 10, "y": 20, "width": 120, "height": 32}
+        let element = {
+            "id": id,
+            "tag": tag,
+            "attrs": attrs,
+            "text": str(options.get("text") ?? ""),
+            "displayed": options.get("displayed") != false,
+            "enabled": options.get("enabled") != false,
+            "selected": options.get("selected") == true,
+            "value": str(options.get("value") ?? ""),
+            "action": str(options.get("action") ?? "none"),
+            "parent": parent,
+            "rect": rect,
+            "element": true
+        }
+        state["elements"][id] = element
+        return id
+    }
+
+    func _clear_elements(state) {
+        # Element ids keep increasing across page loads, so references from
+        # a previous page become stale instead of aliasing new elements.
+        state["elements"] = {}
+        state["alert"] = nil
+    }
+
+    func _target_for(url) {
+        let lower = url.lower()
+        if lower.contains("login") { return "/login" }
+        if lower.contains("dashboard") { return "/dashboard" }
+        if lower.contains("forgot") { return "/forgot" }
+        return "/"
+    }
+
+    func _load(state, url, remember = true) {
+        self._clear_elements(state)
+        state["url"] = url
+        let target = self._target_for(url)
+        state["path"] = target
+        if target == "/login" {
+            self._build_login(state)
+        } else if target == "/dashboard" {
+            self._build_dashboard(state)
+        } else if target == "/forgot" {
+            self._build_forgot(state)
+        } else {
+            state["title"] = "Mock Home"
+            self._add(state, nil, "h1", {"id": "heading"}, {"text": "Mock Home"})
+        }
+        if remember {
+            let kept = state["history"].slice(0, state["history_index"] + 1)
+            kept.push(url)
+            state["history"] = kept
+            state["history_index"] = kept.length() - 1
+        }
+    }
+
+    func _build_login(state) {
+        state["title"] = "Login Page"
+        let username = self._add(state, nil, "input", {"id": "username", "name": "username", "type": "text", "placeholder": "Username"}, {})
+        self._add(state, nil, "input", {"id": "password", "name": "password", "type": "password", "placeholder": "Password"}, {})
+        self._add(state, nil, "button", {"id": "submit", "type": "submit"}, {"text": "Sign in", "action": "login", "rect": {"x": 10, "y": 120, "width": 90, "height": 30}})
+        self._add(state, nil, "button", {"id": "disabled-btn", "type": "button"}, {"text": "Disabled", "enabled": false})
+        self._add(state, nil, "a", {"id": "forgot", "href": "/forgot"}, {"text": "Forgot password?", "action": "nav:/forgot"})
+        self._add(state, nil, "div", {"id": "message", "class": "notice"}, {"text": "Ready"})
+        self._add(state, nil, "div", {"id": "hidden", "class": "notice hidden"}, {"text": "Hidden", "displayed": false})
+        let remember = self._add(state, nil, "input", {"id": "remember", "name": "remember", "type": "checkbox"}, {"action": "toggle"})
+        self._add(state, nil, "button", {"id": "alert-btn", "type": "button"}, {"text": "Show alert", "action": "alert"})
+        let list = self._add(state, nil, "ul", {"id": "items", "class": "list"}, {})
+        self._add(state, list, "li", {"class": "item"}, {"text": "Alpha"})
+        self._add(state, list, "li", {"class": "item"}, {"text": "Beta"})
+        self._add(state, list, "li", {"class": "item"}, {"text": "Gamma"})
+        self._add(state, nil, "form", {"id": "login-form"}, {})
+        return username
+    }
+
+    func _build_dashboard(state) {
+        state["title"] = "Dashboard"
+        self._add(state, nil, "h1", {"id": "heading"}, {"text": "Welcome"})
+        self._add(state, nil, "p", {"id": "status"}, {"text": "Signed in"})
+        self._add(state, nil, "a", {"id": "logout", "href": "/login"}, {"text": "Log out", "action": "nav:/login"})
+        self._add(state, nil, "div", {"id": "message", "class": "notice"}, {"text": "Dashboard ready"})
+    }
+
+    func _build_forgot(state) {
+        state["title"] = "Forgot password"
+        self._add(state, nil, "h1", {"id": "heading"}, {"text": "Forgot password"})
+        self._add(state, nil, "p", {"id": "hint"}, {"text": "Check your email"})
+        self._add(state, nil, "a", {"id": "back", "href": "/login"}, {"text": "Back to login", "action": "nav:/login"})
+    }
+
+    func _source(state) {
+        var html = "<html><head><title>" + state["title"] + "</title></head><body>"
+        let all = state["elements"]
+        for id in all.keys() {
+            let el = all[id]
+            var attrs = ""
+            for name in el["attrs"].keys() {
+                attrs = attrs + " " + name + "=\"" + str(el["attrs"][name]) + "\""
+            }
+            html = html + "<" + el["tag"] + attrs + ">" + el["text"] + "</" + el["tag"] + ">"
+        }
+        return html + "</body></html>"
+    }
+
+    # --- Element lookup --------------------------------------------------
+
+    func _matches(element, using, value) {
+        let attrs = element["attrs"]
+        if using == "id" {
+            return attrs.get("id") == value
+        }
+        if using == "name" {
+            return attrs.get("name") == value
+        }
+        if using == "tag name" {
+            return element["tag"].lower() == str(value).lower()
+        }
+        if using == "class name" {
+            return _has_class(element, value)
+        }
+        if using == "link text" {
+            return element["tag"] == "a" and element["text"] == value
+        }
+        if using == "partial link text" {
+            return element["tag"] == "a" and element["text"].contains(value)
+        }
+        if using == "css selector" {
+            return self._matches_css(element, value)
+        }
+        if using == "xpath" {
+            return self._matches_xpath(element, value)
+        }
+        return false
+    }
+
+    func _matches_css(element, selector) {
+        let sel = str(selector).strip()
+        let attrs = element["attrs"]
+        let tag = element["tag"].lower()
+        if sel.starts_with("#") {
+            return attrs.get("id") == sel.slice(1, sel.length())
+        }
+        if sel.starts_with(".") {
+            return _has_class(element, sel.slice(1, sel.length()))
+        }
+        # Attribute selector, optionally prefixed by a tag: [attr="value"]
+        var attr_sel = sel
+        let open_bracket = sel.index_of("[")
+        if open_bracket != nil {
+            let wanted_tag = sel.slice(0, open_bracket).strip().lower()
+            if wanted_tag != "" and tag != wanted_tag {
+                return false
+            }
+            attr_sel = sel.slice(open_bracket, sel.length()).strip()
+            if attr_sel.starts_with("[") and attr_sel.ends_with("]") {
+                let inner = attr_sel.slice(1, attr_sel.length() - 1)
+                var conditions = inner.split("][")
+                for condition in conditions {
+                    var part = condition.strip()
+                    if part.starts_with("[") { part = part.slice(1, part.length()) }
+                    if part.ends_with("]") { part = part.slice(0, part.length() - 1) }
+                    let eq = part.index_of("=")
+                    if eq != nil {
+                        let attr_name = part.slice(0, eq).strip()
+                        var attr_value = part.slice(eq + 1, part.length()).strip()
+                        if (attr_value.starts_with("\"") and attr_value.ends_with("\"")) or (attr_value.starts_with("'") and attr_value.ends_with("'")) {
+                            attr_value = attr_value.slice(1, attr_value.length() - 1)
+                        }
+                        if str(attrs.get(attr_name) ?? "") != attr_value {
+                            return false
+                        }
+                    } else if !attrs.has(part.strip()) {
+                        return false
+                    }
+                }
+                return true
+            }
+        }
+        let hash = sel.index_of("#")
+        if hash != nil {
+            let wanted_tag = sel.slice(0, hash).lower()
+            let wanted_id = sel.slice(hash + 1, sel.length())
+            return tag == wanted_tag and attrs.get("id") == wanted_id
+        }
+        let dot = sel.index_of(".")
+        if dot != nil {
+            let wanted_tag = sel.slice(0, dot).lower()
+            let wanted_class = sel.slice(dot + 1, sel.length())
+            return tag == wanted_tag and _has_class(element, wanted_class)
+        }
+        return tag == sel.lower()
+    }
+
+    func _matches_xpath(element, expression) {
+        var expr = str(expression).strip()
+        if !expr.starts_with("//") {
+            return false
+        }
+        expr = expr.slice(2, expr.length())
+        var wanted_tag = "*"
+        var predicate = ""
+        let bracket = expr.index_of("[")
+        if bracket != nil {
+            wanted_tag = expr.slice(0, bracket).lower()
+            predicate = expr.slice(bracket, expr.length())
+        } else {
+            wanted_tag = expr.lower()
+        }
+        if wanted_tag != "*" and element["tag"].lower() != wanted_tag {
+            return false
+        }
+        if predicate == "" {
+            return true
+        }
+        let id_value = _between(predicate, "@id='", "'")
+        if id_value != nil {
+            return element["attrs"].get("id") == id_value
+        }
+        let class_value = _between(predicate, "@class='", "'")
+        if class_value != nil {
+            return _has_class(element, class_value)
+        }
+        let text_value = _between(predicate, "text()='", "'")
+        if text_value != nil {
+            return element["text"] == text_value
+        }
+        return false
+    }
+
+    func _descendants(state, parent_id) {
+        let all = state["elements"]
+        var result = []
+        for id in all.keys() {
+            var current = all[id]
+            if parent_id == nil {
+                result.push(id)
+            } else {
+                var cursor = current["parent"]
+                while cursor != nil {
+                    if cursor == parent_id {
+                        result.push(id)
+                        break
+                    }
+                    cursor = all[cursor]["parent"]
+                }
+            }
+        }
+        return result
+    }
+
+    func _find(state, using, value, parent_id = nil) {
+        let all = state["elements"]
+        let candidates = self._descendants(state, parent_id)
+        var matches = []
+        for id in candidates {
+            if self._matches(all[id], using, value) {
+                matches.push(id)
+            }
+        }
+        return matches
+    }
+
+    func _element_ref(element_id) {
+        return {"element-6066-11e4-a52e-4f735466cecf": element_id}
+    }
+
+    func _element(state, element_id) {
+        let element = state["elements"].get(element_id)
+        return element
+    }
+
+    # --- Commands --------------------------------------------------------
+
+    func handle(method, path, raw_body) {
+        var body = {}
+        if raw_body != nil and str(raw_body).strip() != "" {
+            try {
+                body = data.json.parse(raw_body)
+            } catch Exception as error {
+                return _err(400, "invalid argument", "invalid JSON body: " + str(error))
+            }
+        }
+        if path == "/status" and method == "GET" {
+            return _ok({"ready": true, "message": "Lucy mock WebDriver is ready"})
+        }
+        let parts = path.split("/")
+        if parts.length() < 2 or parts[1] != "session" {
+            return _err(404, "unknown command", "unknown command: " + method + " " + path)
+        }
+        if parts.length() == 2 {
+            if method == "POST" {
+                return self._new_session(body)
+            }
+            return _err(405, "unknown method", "method not allowed")
+        }
+        let sid = parts[2]
+        if !self.sessions.has(sid) {
+            return _err(404, "invalid session id", "invalid session id: " + sid)
+        }
+        let state = self.sessions[sid]
+        if method == "DELETE" and parts.length() == 3 {
+            self.sessions.delete(sid)
+            return _ok(nil)
+        }
+        if state["window_closed"] {
+            return _err(404, "no such window", "no such window: target window already closed")
+        }
+        let tail = parts.slice(3)
+        return self._dispatch(state, method, tail, body)
+    }
+
+    func _dispatch(state, method, tail, body) {
+        if tail.length() == 0 {
+            return _err(404, "unknown command", "unknown command")
+        }
+        let head = tail[0]
+        if head == "url" {
+            if method == "POST" {
+                self._load(state, str(body.get("url") ?? ""))
+                return _ok(nil)
+            }
+            if method == "GET" {
+                return _ok(state["url"])
+            }
+        }
+        if head == "title" and method == "GET" {
+            return _ok(state["title"])
+        }
+        if head == "source" and method == "GET" {
+            return _ok(self._source(state))
+        }
+        if head == "refresh" and method == "POST" {
+            self._load(state, state["url"], false)
+            return _ok(nil)
+        }
+        if head == "back" and method == "POST" {
+            if state["history_index"] > 0 {
+                state["history_index"] -= 1
+                self._load(state, state["history"][state["history_index"]], false)
+            }
+            return _ok(nil)
+        }
+        if head == "forward" and method == "POST" {
+            if state["history_index"] < state["history"].length() - 1 {
+                state["history_index"] += 1
+                self._load(state, state["history"][state["history_index"]], false)
+            }
+            return _ok(nil)
+        }
+        if head == "timeouts" and method == "POST" {
+            for key in body.keys() {
+                state["timeouts"][key] = body[key]
+            }
+            return _ok(nil)
+        }
+        if head == "actions" {
+            return _ok(nil)
+        }
+        if head == "frame" {
+            if tail.length() == 2 and tail[1] == "parent" {
+                return _ok(nil)
+            }
+            let frame = body.get("id")
+            if frame == nil {
+                return _ok(nil)
+            }
+            return _err(404, "no such frame", "no such frame: " + str(frame))
+        }
+        if head == "window" {
+            return self._window(state, method, tail, body)
+        }
+        if head == "element" {
+            return self._element_command(state, method, tail, body)
+        }
+        if head == "elements" and method == "POST" {
+            let found = self._find(state, str(body.get("using") ?? ""), str(body.get("value") ?? ""))
+            var refs = []
+            for id in found {
+                refs.push(self._element_ref(id))
+            }
+            return _ok(refs)
+        }
+        if head == "execute" {
+            return self._execute(state, body)
+        }
+        if head == "cookie" {
+            return self._cookie(state, method, tail, body)
+        }
+        if head == "screenshot" and method == "GET" {
+            return _ok(_PNG_1X1)
+        }
+        if head == "alert" {
+            return self._alert(state, method, tail, body)
+        }
+        return _err(404, "unknown command", "unknown command: " + method + " /session/{id}/" + tail.join("/"))
+    }
+
+    func _window(state, method, tail, body) {
+        if tail.length() == 1 {
+            if method == "GET" {
+                return _ok(state["current"])
+            }
+            if method == "POST" {
+                let handle = str(body.get("handle") ?? body.get("name") ?? "")
+                if !state["handles"].contains(handle) {
+                    return _err(404, "no such window", "no such window: " + handle)
+                }
+                state["current"] = handle
+                return _ok(nil)
+            }
+            if method == "DELETE" {
+                let closing = state["current"]
+                let remaining = []
+                for handle in state["handles"] {
+                    if handle != closing {
+                        remaining.push(handle)
+                    }
+                }
+                state["handles"] = remaining
+                if remaining.length() == 0 {
+                    state["window_closed"] = true
+                    state["current"] = ""
+                } else {
+                    state["current"] = remaining[remaining.length() - 1]
+                }
+                return _ok(remaining)
+            }
+        }
+        if tail.length() == 2 {
+            let action = tail[1]
+            if action == "handles" and method == "GET" {
+                return _ok(state["handles"])
+            }
+            if action == "new" and method == "POST" {
+                state["next_window"] += 1
+                let handle = "window-" + str(state["next_window"])
+                state["handles"].push(handle)
+                return _ok({"handle": handle, "type": str(body.get("type") ?? "tab")})
+            }
+            if action == "rect" {
+                if method == "GET" {
+                    return _ok(state["rect"])
+                }
+                for key in body.keys() {
+                    state["rect"][key] = body[key]
+                }
+                return _ok(state["rect"])
+            }
+            if action == "maximize" or action == "minimize" or action == "fullscreen" {
+                state["rect"] = {"x": 0, "y": 0, "width": 1920, "height": 1080}
+                return _ok(state["rect"])
+            }
+        }
+        return _err(405, "unknown method", "unsupported window command")
+    }
+
+    func _element_command(state, method, tail, body) {
+        # /element  -> find the first matching element
+        if tail.length() == 1 and method == "POST" {
+            let found = self._find(state, str(body.get("using") ?? ""), str(body.get("value") ?? ""))
+            if found.length() == 0 {
+                return _err(404, "no such element", "no such element: Unable to locate element: " + data.json.stringify(body))
+            }
+            return _ok(self._element_ref(found[0]))
+        }
+        if tail.length() < 3 {
+            return _err(404, "unknown command", "unknown element command")
+        }
+        let element_id = tail[1]
+        let element = self._element(state, element_id)
+        if element == nil {
+            return _err(404, "stale element reference", "stale element reference: element is not attached to the page document")
+        }
+        if tail.length() == 4 {
+            return self._element_detail(state, method, element, tail, body)
+        }
+        return self._element_action(state, method, element, tail[2], body)
+    }
+
+    func _element_action(state, method, element, action, body) {
+        if action == "element" and method == "POST" {
+            let found = self._find(state, str(body.get("using") ?? ""), str(body.get("value") ?? ""), element["id"])
+            if found.length() == 0 {
+                return _err(404, "no such element", "no such element: Unable to locate element inside element")
+            }
+            return _ok(self._element_ref(found[0]))
+        }
+        if action == "elements" and method == "POST" {
+            let found = self._find(state, str(body.get("using") ?? ""), str(body.get("value") ?? ""), element["id"])
+            var refs = []
+            for id in found {
+                refs.push(self._element_ref(id))
+            }
+            return _ok(refs)
+        }
+        if action == "click" and method == "POST" {
+            if !element["enabled"] {
+                return _err(400, "element not interactable", "element not interactable: element is not enabled")
+            }
+            if !element["displayed"] {
+                return _err(400, "element not interactable", "element not interactable: element is not displayed")
+            }
+            return self._click(state, element)
+        }
+        if action == "clear" and method == "POST" {
+            element["value"] = ""
+            return _ok(nil)
+        }
+        if action == "value" and method == "POST" {
+            let typed = str(body.get("text") ?? "")
+            element["value"] = element["value"] + typed
+            return _ok(nil)
+        }
+        if action == "submit" and method == "POST" {
+            return _ok(nil)
+        }
+        if action == "text" and method == "GET" {
+            return _ok(element["text"])
+        }
+        if action == "name" and method == "GET" {
+            return _ok(element["tag"])
+        }
+        if action == "displayed" and method == "GET" {
+            return _ok(element["displayed"])
+        }
+        if action == "enabled" and method == "GET" {
+            return _ok(element["enabled"])
+        }
+        if action == "selected" and method == "GET" {
+            return _ok(element["selected"])
+        }
+        if action == "rect" and method == "GET" {
+            return _ok(element["rect"])
+        }
+        if action == "screenshot" and method == "GET" {
+            return _ok(_PNG_1X1)
+        }
+        return _err(404, "unknown command", "unknown element action: " + action)
+    }
+
+    func _element_detail(state, method, element, tail, body) {
+        let action = tail[2]
+        let name = text.url_decode(str(tail[3]))
+        if action == "attribute" and method == "GET" {
+            if name == "value" and element["tag"] == "input" {
+                return _ok(element["value"])
+            }
+            let attrs = element["attrs"]
+            if attrs.has(name) {
+                return _ok(attrs[name])
+            }
+            return _ok(nil)
+        }
+        if action == "property" and method == "GET" {
+            if name == "value" {
+                return _ok(element["value"])
+            }
+            let attrs = element["attrs"]
+            if attrs.has(name) {
+                return _ok(attrs[name])
+            }
+            return _ok(nil)
+        }
+        if action == "css" and method == "GET" {
+            if name == "display" {
+                if element["displayed"] {
+                    return _ok("block")
+                }
+                return _ok("none")
+            }
+            if name == "color" {
+                return _ok("rgb(0, 0, 0)")
+            }
+            return _ok("")
+        }
+        if action == "element" and method == "POST" {
+            let found = self._find(state, str(body.get("using") ?? ""), str(body.get("value") ?? ""), element["id"])
+            if found.length() == 0 {
+                return _err(404, "no such element", "no such element: Unable to locate element inside element")
+            }
+            return _ok(self._element_ref(found[0]))
+        }
+        if action == "elements" and method == "POST" {
+            let found = self._find(state, str(body.get("using") ?? ""), str(body.get("value") ?? ""), element["id"])
+            var refs = []
+            for id in found {
+                refs.push(self._element_ref(id))
+            }
+            return _ok(refs)
+        }
+        return _err(404, "unknown command", "unknown element detail: " + action)
+    }
+
+    func _click(state, element) {
+        let action = element["action"]
+        if action == "none" {
+            return _ok(nil)
+        }
+        if action == "toggle" {
+            element["selected"] = !element["selected"]
+            return _ok(nil)
+        }
+        if action.starts_with("nav:") {
+            self._load(state, action.slice(4, action.length()))
+            return _ok(nil)
+        }
+        if action == "login" {
+            var username = ""
+            var password = ""
+            let all = state["elements"]
+            for id in all.keys() {
+                let item = all[id]
+                if item["attrs"].get("id") == "username" {
+                    username = item["value"]
+                }
+                if item["attrs"].get("id") == "password" {
+                    password = item["value"]
+                }
+            }
+            if username != "" and password != "" {
+                self._load(state, "https://example.test/dashboard")
+            } else {
+                for id in state["elements"].keys() {
+                    let item = state["elements"][id]
+                    if item["attrs"].get("id") == "message" {
+                        item["text"] = "Missing credentials"
+                    }
+                }
+            }
+            return _ok(nil)
+        }
+        if action == "alert" {
+            state["alert"] = {"text": "Hello alert"}
+            return _ok(nil)
+        }
+        return _ok(nil)
+    }
+
+    func _alert(state, method, tail, body) {
+        if tail.length() < 2 {
+            return _err(404, "unknown command", "unknown alert command")
+        }
+        let action = tail[1]
+        if state["alert"] == nil {
+            return _err(404, "no such alert", "no such alert: no alert open")
+        }
+        if action == "accept" and method == "POST" {
+            state["alert"] = nil
+            return _ok(nil)
+        }
+        if action == "dismiss" and method == "POST" {
+            state["alert"] = nil
+            return _ok(nil)
+        }
+        if action == "text" and method == "GET" {
+            return _ok(state["alert"]["text"])
+        }
+        if action == "text" and method == "POST" {
+            state["alert"]["text"] = str(body.get("text") ?? "")
+            return _ok(nil)
+        }
+        return _err(404, "unknown command", "unknown alert action: " + action)
+    }
+
+    func _cookie(state, method, tail, body) {
+        let jar = state["cookies"]
+        if tail.length() == 1 {
+            if method == "GET" {
+                return _ok(jar.values())
+            }
+            if method == "POST" {
+                let cookie = body.get("cookie")
+                if type(cookie) != "map" or cookie.get("name") == nil {
+                    return _err(400, "invalid argument", "invalid cookie: name is required")
+                }
+                let name = str(cookie["name"])
+                jar[name] = cookie
+                return _ok(nil)
+            }
+            if method == "DELETE" {
+                state["cookies"] = {}
+                return _ok(nil)
+            }
+        }
+        if tail.length() == 2 {
+            let name = text.url_decode(str(tail[1]))
+            if method == "GET" {
+                if jar.has(name) {
+                    return _ok(jar[name])
+                }
+                return _err(404, "no such cookie", "no such cookie: " + name)
+            }
+            if method == "DELETE" {
+                jar.delete(name)
+                return _ok(nil)
+            }
+        }
+        return _err(405, "unknown method", "unsupported cookie command")
+    }
+
+    func _execute(state, body) {
+        let script = str(body.get("script") ?? "").strip()
+        let args = body.get("args") ?? []
+        if script == "return document.title" {
+            return _ok(state["title"])
+        }
+        if script == "return window.location.href" or script == "return document.URL" {
+            return _ok(state["url"])
+        }
+        if script == "return arguments.length" {
+            return _ok(args.length())
+        }
+        if script == "return arguments[0] + arguments[1]" {
+            if args.length() >= 2 {
+                return _ok(args[0] + args[1])
+            }
+            return _ok(nil)
+        }
+        if script == "return arguments[0] * 2" {
+            if args.length() >= 1 {
+                return _ok(args[0] * 2)
+            }
+            return _ok(nil)
+        }
+        if script == "return arguments[0]" {
+            if args.length() >= 1 {
+                return _ok(args[0])
+            }
+            return _ok(nil)
+        }
+        if script.starts_with("return ") {
+            let expression = script.slice(7, script.length()).strip()
+            if expression == "true" { return _ok(true) }
+            if expression == "false" { return _ok(false) }
+            if expression == "null" { return _ok(nil) }
+            var numeric = true
+            for ch in expression.chars() {
+                if !"0123456789.-".contains(ch) {
+                    numeric = false
+                }
+            }
+            if numeric and expression != "" {
+                try {
+                    if expression.contains(".") {
+                        return _ok(float(expression))
+                    }
+                    return _ok(int(expression))
+                } catch Exception as error {
+                    numeric = false
+                }
+            }
+            if expression.starts_with("\"") and expression.ends_with("\"") and expression.length() >= 2 {
+                return _ok(expression.slice(1, expression.length() - 1))
+            }
+            if expression.starts_with("'") and expression.ends_with("'") and expression.length() >= 2 {
+                return _ok(expression.slice(1, expression.length() - 1))
+            }
+        }
+        return _err(500, "javascript error", "javascript error: unsupported mock script: " + script)
+    }
+}
+
+let _args = system.argv()
+var _port = _DEFAULT_PORT
+if _args.length() > 0 {
+    _port = int(_args[0])
+}
+let _driver = MockDriver.new()
+let _server = http.bind("127.0.0.1", _port)
+_server.listen(32)
+println "mock-driver listening on http://127.0.0.1:" + str(_port)
+while true {
+    let _client = _server.accept()
+    let _request = _read_request(_client)
+    if _request != nil {
+        let _response = _driver.handle(_request["method"], _request["path"], _request["body"])
+        _write_response(_client, _response["status"], _response["body"])
+    }
+    _client.close()
+}
